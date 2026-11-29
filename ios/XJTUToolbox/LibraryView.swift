@@ -1183,22 +1183,26 @@ struct InteractiveSeatPlanCanvas: View {
 
     private func seatAt(screenPoint: CGPoint) -> LibraryPlanSeat? {
         guard scale > 0 else { return nil }
-        let ix = (screenPoint.x - offset.width) / scale
-        let iy = (screenPoint.y - offset.height) / scale
+        let ix: CGFloat = (screenPoint.x - offset.width) / scale
+        let iy: CGFloat = (screenPoint.y - offset.height) / scale
         let imagePoint = CGPoint(x: ix, y: iy)
         if let direct = layout.seats.first(where: { $0.rect.contains(imagePoint) }) {
             return direct
         }
-        let tolerance = 18.0 / scale
-        return layout.seats
-            .map { seat in
-                (seat: seat, dist: hypot(ix - seat.center.x, iy - seat.center.y))
+        let tolerance: CGFloat = 18.0 / scale
+        var bestSeat: LibraryPlanSeat?
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for seat in layout.seats {
+            let dx = Double(ix - seat.center.x)
+            let dy = Double(iy - seat.center.y)
+            let dist = CGFloat(Foundation.hypot(dx, dy))
+            let maxRadius = tolerance + max(seat.width, seat.height) * 0.5
+            if dist <= maxRadius && dist < bestDist {
+                bestDist = dist
+                bestSeat = seat
             }
-            .filter { item in
-                item.dist <= tolerance + max(item.seat.width, item.seat.height) / 2
-            }
-            .min(by: { $0.dist < $1.dist })?
-            .seat
+        }
+        return bestSeat
     }
 
     private func fallbackColor(for status: Int) -> Color {
@@ -1250,9 +1254,9 @@ private struct FloorPlanOverviewCanvas: View {
     var body: some View {
         GeometryReader { proxy in
             let rect = boundsRect
-            let s = min(proxy.size.width / max(1, rect.width), proxy.size.height / max(1, rect.height))
-            let ox = proxy.size.width / 2 - rect.midX * s
-            let oy = proxy.size.height / 2 - rect.midY * s
+            let s: CGFloat = min(proxy.size.width / max(1.0, rect.width), proxy.size.height / max(1.0, rect.height))
+            let ox: CGFloat = proxy.size.width * 0.5 - rect.midX * s
+            let oy: CGFloat = proxy.size.height * 0.5 - rect.midY * s
             let areas = layout.seats.filter { pickableCodes.contains($0.seatId) }
 
             Canvas { context, size in
@@ -1261,36 +1265,49 @@ private struct FloorPlanOverviewCanvas: View {
                 ctx.translateBy(x: ox, y: oy)
                 ctx.scaleBy(x: s, y: s)
 
+                let fullRect = CGRect(x: 0, y: 0, width: images.origWidth, height: images.origHeight)
                 ctx.draw(
                     Image(decorative: images.base, scale: 1.0, orientation: .up),
-                    in: CGRect(x: 0, y: 0, width: images.origWidth, height: images.origHeight)
+                    in: fullRect
                 )
+                let strokeScale: CGFloat = max(0.01, s)
                 for area in areas {
-                    ctx.stroke(Path(area.rect), with: .color(Color.campusBlue.opacity(0.4)), lineWidth: 1.2 / max(0.01, s))
+                    ctx.stroke(Path(area.rect), with: .color(Color.campusBlue.opacity(0.4)), lineWidth: 1.2 / strokeScale)
                 }
                 if let active = areas.first(where: { $0.seatId == selectedAreaCode }) {
                     ctx.fill(Path(active.rect), with: .color(Color.campusBlue.opacity(0.22)))
-                    ctx.stroke(Path(active.rect), with: .color(Color.campusBlue), lineWidth: 2.2 / max(0.01, s))
+                    ctx.stroke(Path(active.rect), with: .color(Color.campusBlue), lineWidth: 2.2 / strokeScale)
                 }
             }
             .contentShape(Rectangle())
             .onTapGesture { point in
-                guard s > 0 else { return }
-                let ix = (point.x - ox) / s
-                let iy = (point.y - oy) / s
-                let p = CGPoint(x: ix, y: iy)
-                if let hit = areas.first(where: { $0.rect.contains(p) }) {
-                    onPickArea(hit.seatId)
-                    return
-                }
-                let tol = 22.0 / s
-                if let nearest = areas
-                    .map({ ($0, hypot(ix - $0.center.x, iy - $0.center.y)) })
-                    .filter({ $0.1 <= max($0.0.width, $0.0.height) / 2 + tol })
-                    .min(by: { $0.1 < $1.1 })?.0 {
-                    onPickArea(nearest.seatId)
-                }
+                handleTap(at: point, scale: s, offsetX: ox, offsetY: oy, areas: areas)
             }
+        }
+    }
+
+    private func handleTap(at point: CGPoint, scale s: CGFloat, offsetX ox: CGFloat, offsetY oy: CGFloat, areas: [LibraryPlanSeat]) {
+        guard s > 0 else { return }
+        let ix: CGFloat = (point.x - ox) / s
+        let iy: CGFloat = (point.y - oy) / s
+        let p = CGPoint(x: ix, y: iy)
+        if let hit = areas.first(where: { $0.rect.contains(p) }) {
+            onPickArea(hit.seatId)
+            return
+        }
+        let tol: CGFloat = 22.0 / s
+        var bestArea: LibraryPlanSeat?
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for area in areas {
+            let dist = CGFloat(Foundation.hypot(Double(ix - area.center.x), Double(iy - area.center.y)))
+            let limit = max(area.width, area.height) * 0.5 + tol
+            if dist <= limit && dist < bestDist {
+                bestDist = dist
+                bestArea = area
+            }
+        }
+        if let bestArea {
+            onPickArea(bestArea.seatId)
         }
     }
 }
