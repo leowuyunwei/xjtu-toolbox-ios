@@ -21,16 +21,27 @@ struct RootTabView: View {
                 .opacity(0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+            CampusAPIWebViewHost(webView: store.library.api.webView)
+                .frame(width: 1, height: 1)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .background(Color.campusCanvas)
         .sheet(item: $activeLogin) { target in
             CampusLoginSheet(initialTarget: target) { completedTarget, cookies, _ in
-                if completedTarget == .jwxt {
+                switch completedTarget {
+                case .jwxt:
                     Task {
                         await store.completeLogin(cookies: cookies)
                         activeLogin = nil
                     }
-                } else {
+                case .library:
+                    Task {
+                        await store.completeLibraryLogin(cookies: cookies)
+                        activeLogin = nil
+                    }
+                case .campusCard:
                     Task { await store.completeCardPortal(cookies: cookies) }
                 }
             }
@@ -114,6 +125,8 @@ struct HomeView: View {
                     InlineMessage(text: message, icon: "exclamationmark.triangle.fill")
                 }
 
+                HomeLibraryActiveCard(library: store.library)
+
                 LazyVGrid(columns: columns, spacing: 12) {
                     NavigationLink(destination: CampusCardView()) {
                         SummaryTile(title: "校园卡", value: "官方网页", caption: "余额与流水", icon: "creditcard.fill", color: .campusOrange)
@@ -130,10 +143,10 @@ struct HomeView: View {
                     if store.isLoading { ProgressView().controlSize(.small) }
                 }
                 LazyVGrid(columns: columns, spacing: 12) {
+                    HomeServiceLink(title: "图书馆选座", subtitle: "平面图选座与签到", icon: "chair.lounge.fill", color: .campusGreen, destination: LibraryView(library: store.library))
                     HomeServiceLink(title: "我的课表", subtitle: "教务系统实时查询", icon: "calendar", color: .campusBlue, destination: ScheduleView())
                     HomeServiceLink(title: "成绩与 GPA", subtitle: "教务系统成绩单", icon: "graduationcap.fill", color: .campusPurple, destination: GradeView())
                     HomeServiceLink(title: "校园卡", subtitle: "余额与近期流水", icon: "creditcard.fill", color: .campusOrange, destination: CampusCardView())
-                    HomeServiceLink(title: "功能状态", subtitle: "查看尚未接入的服务", icon: "info.circle.fill", color: .campusMuted, destination: PendingFeaturesView())
                 }
 
                 if let updated = store.lastUpdated {
@@ -205,7 +218,41 @@ struct ScheduleView: View {
     }
 }
 
+struct HomeLibraryActiveCard: View {
+    @ObservedObject var library: LibraryStore
+
+    var body: some View {
+        if let active = library.activeBooking {
+            NavigationLink(destination: LibraryView(library: library)) {
+                HStack(spacing: 12) {
+                    Image(systemName: "chair.lounge.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.campusGreen)
+                        .frame(width: 40, height: 40)
+                        .background(Color.campusGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("图书馆座位：\(active.seatId ?? "—")")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.campusInk)
+                        Text([active.area, active.statusText].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(Color.campusMuted)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.campusMuted)
+                }
+                .padding(15)
+                .campusCard()
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
 struct ToolsView: View {
+    @EnvironmentObject private var store: CampusStore
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
     var body: some View {
         ScrollView {
@@ -215,6 +262,7 @@ struct ToolsView: View {
                     Text("校园工具箱").font(.largeTitle.bold()).foregroundStyle(Color.campusInk)
                 }
                 LazyVGrid(columns: columns, spacing: 13) {
+                    HomeServiceLink(title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: .campusGreen, destination: LibraryView(library: store.library))
                     HomeServiceLink(title: "成绩与 GPA", subtitle: "教务成绩单", icon: "graduationcap.fill", color: .campusPurple, destination: GradeView())
                     HomeServiceLink(title: "校园卡", subtitle: "余额与消费流水", icon: "creditcard.fill", color: .campusOrange, destination: CampusCardView())
                     HomeServiceLink(title: "我的课表", subtitle: "当前学期", icon: "calendar", color: .campusBlue, destination: ScheduleView())
@@ -258,6 +306,10 @@ struct ProfileView: View {
                     Divider().padding(.leading, 56)
                     ProfileRow(icon: "calendar", title: "教务数据", detail: store.isAuthenticated ? "课表与成绩已连接" : "尚未连接")
                     Divider().padding(.leading, 56)
+                    NavigationLink(destination: LibraryView(library: store.library)) {
+                        ProfileRow(icon: "chair.lounge.fill", title: "图书馆选座", detail: "支持兴庆 / 雁塔 / 创新港预约、换座与签到", showsChevron: true)
+                    }
+                    Divider().padding(.leading, 56)
                     ProfileRow(icon: "creditcard.fill", title: "校园卡", detail: store.isCardPortalConnected ? "官方网页已连接" : "通过学校官方网页访问")
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
@@ -277,7 +329,7 @@ struct PendingFeaturesView: View {
         VStack(alignment: .leading, spacing: 16) {
             Image(systemName: "wrench.and.screwdriver.fill").font(.system(size: 34)).foregroundStyle(Color.campusBlue)
             Text("其他服务正在接入").font(.title2.bold()).foregroundStyle(Color.campusInk)
-            Text("课表、成绩和校园卡已连接学校接口。图书馆选座、空闲教室和通知暂未接入可验证的安全数据源，因此当前不显示模拟信息。")
+            Text("课表、成绩、图书馆选座和校园卡已连接学校真实接口。空闲教室和通知暂未接入可验证的安全数据源，因此当前不显示模拟信息。")
                 .font(.subheadline).foregroundStyle(Color.campusMuted).fixedSize(horizontal: false, vertical: true)
             Text("社区功能按需求暂不实现。")
                 .font(.caption).foregroundStyle(Color.campusMuted)
@@ -295,12 +347,12 @@ struct AboutView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "mountain.2.fill").font(.system(size: 38)).foregroundStyle(.white).frame(width: 82, height: 82).background(Color.campusBlue.gradient, in: RoundedRectangle(cornerRadius: 25))
                     Text("岱宗盒子 iOS").font(.title2.bold()).foregroundStyle(Color.campusInk)
-                    Text("西安交通大学校园工具箱 · iOS 首版").font(.caption).foregroundStyle(Color.campusMuted)
-                    Text("0.1.0 · 实际接口版").font(.caption2.weight(.medium)).foregroundStyle(Color.campusBlue).padding(.horizontal, 10).padding(.vertical, 6).background(Color.campusBlue.opacity(0.08), in: Capsule())
+                    Text("西安交通大学校园工具箱 · iOS 版").font(.caption).foregroundStyle(Color.campusMuted)
+                    Text("0.2.0 · 实际接口版").font(.caption2.weight(.medium)).foregroundStyle(Color.campusBlue).padding(.horizontal, 10).padding(.vertical, 6).background(Color.campusBlue.opacity(0.08), in: Capsule())
                 }.frame(maxWidth: .infinity).padding(.vertical, 26).campusCard()
                 VStack(alignment: .leading, spacing: 10) {
                     Text("已实现").font(.headline).foregroundStyle(Color.campusInk)
-                    Text("学校统一身份认证、教务课表、成绩与加权绩点。校园卡通过内置网页打开学校官方服务；图书馆选座、空闲教室和通知暂未接入安全数据源。")
+                    Text("学校统一身份认证、教务课表、成绩与加权绩点、图书馆座位预约（三校区平面图、热力推荐、扫码选座、换座与签到/暂离/取消）。校园卡通过内置网页打开学校官方服务；空闲教室和通知暂未接入安全数据源。")
                         .font(.subheadline).foregroundStyle(Color.campusMuted).fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(18).campusCard()
                 Text("此应用为非官方客户端。账号认证由学校网页处理，数据请求直接发送至学校服务。")

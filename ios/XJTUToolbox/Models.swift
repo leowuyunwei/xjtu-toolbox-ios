@@ -3,6 +3,7 @@ import SwiftUI
 
 enum LoginTarget: String, Identifiable, Hashable {
     case jwxt
+    case library
     case campusCard
     var id: String { rawValue }
 }
@@ -79,6 +80,7 @@ final class CampusStore: ObservableObject {
     private var refreshPending = false
 
     let api = CampusAPI()
+    let library = LibraryStore()
 
     var gpa: Double {
         let credits = grades.reduce(0) { $0 + $1.credits }
@@ -96,6 +98,12 @@ final class CampusStore: ObservableObject {
     }
 
     init() {
+        library.onRequestLogin = { [weak self] in
+            self?.loginRequest = .library
+        }
+        library.onPersistCookies = { [weak self] in
+            await self?.api.persistCookies()
+        }
         Task {
             await api.restorePersistedCookies()
             await checkExistingSession()
@@ -118,6 +126,16 @@ final class CampusStore: ObservableObject {
         } catch {
             isAuthenticated = false
             statusMessage = error.localizedDescription
+        }
+    }
+
+    func completeLibraryLogin(cookies: [HTTPCookie]) async {
+        await api.importCookies(cookies)
+        statusMessage = nil
+        await library.handleLoginCompleted()
+        if !isAuthenticated {
+            isAuthenticated = await api.hasValidJwxtSession()
+            if isAuthenticated { await refresh() }
         }
     }
 

@@ -4,6 +4,7 @@ import WebKit
 struct CampusLoginSheet: View {
     let initialTarget: LoginTarget
     let onComplete: (LoginTarget, [HTTPCookie], String?) -> Void
+    @EnvironmentObject private var store: CampusStore
     @Environment(\.dismiss) private var dismiss
     @State private var target: LoginTarget
     @State private var isFinishing = false
@@ -15,24 +16,33 @@ struct CampusLoginSheet: View {
         _target = State(initialValue: initialTarget)
     }
 
+    private var sheetTitle: String {
+        switch target {
+        case .jwxt: "连接教务系统"
+        case .library: "连接图书馆选座"
+        case .campusCard: "连接校园卡"
+        }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("使用学校统一身份认证")
                         .font(.headline).foregroundStyle(Color.campusInk)
-                    Text("请在学校官方登录页完成认证。此 App 不读取或保存你的密码。校园卡内容由学校官方网页提供。")
+                    Text("请在学校官方登录页完成认证。此 App 不读取或保存你的密码；校外访问图书馆将自动通过学校 WebVPN 连接。")
                         .font(.caption).foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)
                     Picker("登录目标", selection: $target) {
                         Text("教务系统").tag(LoginTarget.jwxt)
+                        Text("图书馆").tag(LoginTarget.library)
                         Text("校园卡").tag(LoginTarget.campusCard)
                     }
                     .pickerStyle(.segmented)
                 }
                 .padding(16)
 
-                CampusAuthWebView(target: target) { cookies, ticket in
+                CampusAuthWebView(target: target, prefersWebVPN: store.library.api.prefersWebVPN) { cookies, ticket in
                     guard !isFinishing else { return }
                     isFinishing = true
                     onComplete(target, cookies, ticket)
@@ -47,7 +57,7 @@ struct CampusLoginSheet: View {
                         ProgressView("正在同步安全会话…")
                             .padding(18)
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                    } else if cardPortalReady {
+                    } else if cardPortalReady && target == .campusCard {
                         VStack(spacing: 7) {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.campusGreen)
                             Text("已进入校园卡官方页面").font(.caption.weight(.semibold))
@@ -60,7 +70,7 @@ struct CampusLoginSheet: View {
                 }
             }
             .background(Color.campusCanvas)
-            .navigationTitle(target == .jwxt ? "连接教务系统" : "连接校园卡")
+            .navigationTitle(sheetTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -73,6 +83,7 @@ struct CampusLoginSheet: View {
 
 private struct CampusAuthWebView: UIViewRepresentable {
     let target: LoginTarget
+    let prefersWebVPN: Bool
     let onComplete: ([HTTPCookie], String?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -83,7 +94,7 @@ private struct CampusAuthWebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        webView.load(URLRequest(url: startURL))
+        context.coordinator.startInitialLoad(in: webView)
         return webView
     }
 
@@ -91,44 +102,126 @@ private struct CampusAuthWebView: UIViewRepresentable {
         context.coordinator.parent = self
     }
 
-    private var startURL: URL {
-        switch target {
-        case .jwxt:
-            URL(string: "https://jwxt.xjtu.edu.cn/jwapp/sys/homeapp/index.do")!
-        case .campusCard:
-            URL(string: "https://ncard.xjtu.edu.cn/berserker-base/redirect?type=login&loginFrom=h5&synAccessSource=h5")!
-        }
-    }
-
     final class Coordinator: NSObject, WKNavigationDelegate {
         var parent: CampusAuthWebView
         private var didComplete = false
         private var didRetryJwxtEntry = false
+        private var usingWebVPNForLibrary = false
+        private var didRedirectWebVPNLanding = false
+        private var didOpenLibraryAfterWebVPN = false
+        private var probeTimeoutTask: Task<Void, Never>?
 
-        init(parent: CampusAuthWebView) { self.parent = parent }
+        private let jwxtURL = URL(string: "https://jwxt.xjtu.edu.cn/jwapp/sys/homeapp/index.do")!
+        private let cardURL = URL(string: "https://ncard.xjtu.edu.cn/berserker-base/redirect?type=login&loginFrom=h5&synAccessSource=h5")!
+        private let directLibraryURL = URL(string: "http://rg.lib.xjtu.edu.cn:8086/seat/")!
+        private var webvpnLibraryURL: URL {
+            URL(string: WebVPNCodec.toVpnURL("http://rg.lib.xjtu.edu.cn:8086/seat/"))!
+        }
+
+        init(parent: CampusAuthWebView) {
+            self.parent = parent
+            self.usingWebVPNForLibrary = parent.prefersWebVPN
+        }
+
+        deinit {
+            probeTimeoutTask?.cancel()
+        }
+
+        func startInitialLoad(in webView: WKWebView) {
+            switch parent.target {
+            case .jwxt:
+                webView.load(URLRequest(url: jwxtURL))
+            case .campusCard:
+                webView.load(URLRequest(url: cardURL))
+            case .library:
+                if usingWebVPNForLibrary {
+                    webView.load(URLRequest(url: WebVPNCodec.loginURL))
+                } else {
+                    webView.load(URLRequest(url: directLibraryURL, timeoutInterval: 4.5))
+                    probeTimeoutTask = Task { @MainActor [weak self, weak webView] in
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        guard let self, let webView, !Task.isCancelled, !self.didComplete, !self.usingWebVPNForLibrary else { return }
+                        if webView.url == nil || webView.url?.host?.lowercased() == "rg.lib.xjtu.edu.cn" {
+                            webView.stopLoading()
+                            self.switchLibraryToWebVPN(in: webView)
+                        }
+                    }
+                }
+            }
+        }
+
+        private func switchLibraryToWebVPN(in webView: WKWebView) {
+            probeTimeoutTask?.cancel()
+            probeTimeoutTask = nil
+            usingWebVPNForLibrary = true
+            didRedirectWebVPNLanding = true
+            didOpenLibraryAfterWebVPN = false
+            webView.load(URLRequest(url: WebVPNCodec.loginURL))
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            handleLibraryFallbackIfNeeded(webView: webView, error: error)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            handleLibraryFallbackIfNeeded(webView: webView, error: error)
+        }
+
+        private func handleLibraryFallbackIfNeeded(webView: WKWebView, error: Error) {
+            guard parent.target == .library, !didComplete, !usingWebVPNForLibrary else { return }
+            if (error as NSError).code == NSURLErrorCancelled { return }
+            switchLibraryToWebVPN(in: webView)
+        }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            probeTimeoutTask?.cancel()
+            probeTimeoutTask = nil
             guard !didComplete, let url = webView.url else { return }
             let ticket = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "ticket" })?.value
-            let isReady: Bool
+
             switch parent.target {
             case .jwxt:
-                isReady = url.host == "jwxt.xjtu.edu.cn"
+                guard url.host == "jwxt.xjtu.edu.cn" else { return }
+                if !didRetryJwxtEntry {
+                    didRetryJwxtEntry = true
+                    webView.load(URLRequest(url: jwxtURL))
+                    return
+                }
+                emitCompletion(from: webView, ticket: ticket)
+
             case .campusCard:
-                isReady = url.host == "ncard.xjtu.edu.cn" && ticket?.isEmpty == false
-            }
-            guard isReady else { return }
+                guard url.host == "ncard.xjtu.edu.cn", ticket?.isEmpty == false else { return }
+                emitCompletion(from: webView, ticket: ticket)
 
-            // CAS may return an auto-submit page between the ticket exchange and the
-            // final JWXT page. Revisit the entry once, as the Android client does,
-            // so JWXT can consume the CAS ticket and issue its own session cookies.
-            if parent.target == .jwxt, !didRetryJwxtEntry {
-                didRetryJwxtEntry = true
-                webView.load(URLRequest(url: parent.startURL))
-                return
+            case .library:
+                if WebVPNCodec.isLoginLanding(url), !didRedirectWebVPNLanding {
+                    didRedirectWebVPNLanding = true
+                    webView.load(URLRequest(url: WebVPNCodec.loginURL))
+                    return
+                }
+                if usingWebVPNForLibrary,
+                   url.host?.lowercased() == WebVPNCodec.institution,
+                   !url.path.hasPrefix("/login"),
+                   !url.absoluteString.localizedCaseInsensitiveContains("login.xjtu.edu.cn"),
+                   !WebVPNCodec.isAtTargetSite(url.absoluteString, targetHost: "rg.lib.xjtu.edu.cn") {
+                    if !didOpenLibraryAfterWebVPN {
+                        didOpenLibraryAfterWebVPN = true
+                        webView.load(URLRequest(url: webvpnLibraryURL))
+                    }
+                    return
+                }
+                guard WebVPNCodec.isAtTargetSite(url.absoluteString, targetHost: "rg.lib.xjtu.edu.cn") else { return }
+                webView.evaluateJavaScript("Boolean(document.getElementById('loginForm'))") { [weak self, weak webView] result, _ in
+                    guard let self, let webView, !self.didComplete else { return }
+                    if (result as? Bool) == true { return }
+                    self.emitCompletion(from: webView, ticket: ticket)
+                }
             }
+        }
 
+        private func emitCompletion(from webView: WKWebView, ticket: String?) {
+            guard !didComplete else { return }
             didComplete = true
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
                 DispatchQueue.main.async { self.parent.onComplete(cookies, ticket) }
@@ -136,4 +229,3 @@ private struct CampusAuthWebView: UIViewRepresentable {
         }
     }
 }
-
