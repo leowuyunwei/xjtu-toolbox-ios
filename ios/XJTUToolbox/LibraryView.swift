@@ -702,7 +702,7 @@ struct LibraryView: View {
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 34, height: 34)
-                            .background(.black.opacity(0.42), in: Circle())
+                            .background(Color.black.opacity(0.42), in: Circle())
                     }
                     .padding(10)
                     .accessibilityLabel("全屏查看平面图")
@@ -1064,7 +1064,7 @@ struct InteractiveSeatPlanCanvas: View {
                         )
                         ctx.fill(Path(ellipseIn: outer), with: .color(Color.white))
                         ctx.fill(Path(ellipseIn: inner), with: .color(Color.campusBlue))
-                        let label = Text("\(idx + 1)")
+                        let label: Text = Text("\(idx + 1)")
                             .font(.system(size: max(8, 10.0 / scale), weight: .bold))
                             .foregroundStyle(Color.white)
                         ctx.draw(label, at: badgeCenter, anchor: .center)
@@ -1256,7 +1256,7 @@ private struct FloorPlanOverviewCanvas: View {
             let areas = layout.seats.filter { pickableCodes.contains($0.seatId) }
 
             Canvas { context, size in
-                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.white))
                 var ctx = context
                 ctx.translateBy(x: ox, y: oy)
                 ctx.scaleBy(x: s, y: s)
@@ -1588,7 +1588,7 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
         override func viewDidLoad() {
             super.viewDidLoad()
             view.backgroundColor = UIColor(red: 0.08, green: 0.11, blue: 0.18, alpha: 1)
-            messageLabel.textColor = .white.withAlphaComponent(0.8)
+            messageLabel.textColor = UIColor.white.withAlphaComponent(0.8)
             messageLabel.font = .preferredFont(forTextStyle: .footnote)
             messageLabel.numberOfLines = 0
             messageLabel.textAlignment = .center

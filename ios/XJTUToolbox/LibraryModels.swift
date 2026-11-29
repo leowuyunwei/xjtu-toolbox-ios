@@ -345,10 +345,13 @@ enum LibrarySeatSuggestion: Equatable {
     }
 
     private static func splitSeatNumber(_ seatId: String) -> (prefix: String, number: Int)? {
-        let digits = seatId.reversed().prefix(while: \.isNumber).reversed()
-        guard !digits.isEmpty, let num = Int(String(digits)) else { return nil }
-        let prefix = String(seatId.dropLast(digits.count))
-        return (prefix, num)
+        let chars = Array(seatId)
+        var splitIdx = chars.count
+        while splitIdx > 0 && chars[splitIdx - 1].isNumber {
+            splitIdx -= 1
+        }
+        guard splitIdx < chars.count, let num = Int(String(chars[splitIdx...])) else { return nil }
+        return (String(chars[..<splitIdx]), num)
     }
 }
 

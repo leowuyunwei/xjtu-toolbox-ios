@@ -123,10 +123,6 @@ private struct CampusAuthWebView: UIViewRepresentable {
             self.usingWebVPNForLibrary = parent.prefersWebVPN
         }
 
-        deinit {
-            probeTimeoutTask?.cancel()
-        }
-
         func startInitialLoad(in webView: WKWebView) {
             switch parent.target {
             case .jwxt:

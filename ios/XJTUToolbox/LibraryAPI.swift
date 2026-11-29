@@ -117,23 +117,24 @@ private enum LibraryPlanDiskCache {
         return dir
     }
 
-    static func get(_ fileName: String, fetcher: () async throws -> Data?) async rethrows -> Data? {
+    static func read(_ fileName: String) -> Data? {
         let safeName = fileName.replacingOccurrences(of: "/", with: "_")
-        if let dir = cacheDirectory {
-            let fileURL = dir.appendingPathComponent(safeName)
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
-               let modified = attrs[.modificationDate] as? Date,
-               Date().timeIntervalSince(modified) < 7 * 86_400,
-               let cached = try? Data(contentsOf: fileURL),
-               isValidImage(cached) {
-                return cached
-            }
+        guard let dir = cacheDirectory else { return nil }
+        let fileURL = dir.appendingPathComponent(safeName)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let modified = attrs[.modificationDate] as? Date,
+              Date().timeIntervalSince(modified) < 7 * 86_400,
+              let cached = try? Data(contentsOf: fileURL),
+              isValidImage(cached) else {
+            return nil
         }
-        guard let fresh = try await fetcher(), isValidImage(fresh) else { return nil }
-        if let dir = cacheDirectory {
-            try? fresh.write(to: dir.appendingPathComponent(safeName), options: .atomic)
-        }
-        return fresh
+        return cached
+    }
+
+    static func write(_ data: Data, fileName: String) {
+        guard isValidImage(data), let dir = cacheDirectory else { return }
+        let safeName = fileName.replacingOccurrences(of: "/", with: "_")
+        try? data.write(to: dir.appendingPathComponent(safeName), options: .atomic)
     }
 
     static func isValidImage(_ data: Data) -> Bool {
@@ -766,41 +767,43 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     }
 
     func getPlanImageData(fileName: String) async throws -> Data? {
-        try await LibraryPlanDiskCache.get(fileName) {
-            try await ensureLibraryPage()
-            let url = targetURLString("\(Self.baseURL)/static/images/ui10/\(fileName)")
-            let referrer = targetURLString("\(Self.baseURL)/seatui/")
-            let jsResult = try await webView.callAsyncJavaScript(
-                """
-                try {
-                    const response = await fetch(url, { credentials: 'include', referrer });
-                    if (!response.ok) return { status: response.status, base64: '' };
-                    const buffer = await response.arrayBuffer();
-                    const bytes = new Uint8Array(buffer);
-                    if (bytes.length < 4) return { status: response.status, base64: '' };
-                    let binary = '';
-                    const chunk = 0x8000;
-                    for (let i = 0; i < bytes.length; i += chunk) {
-                        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-                    }
-                    return { status: response.status, base64: btoa(binary) };
-                } catch (e) {
-                    return { status: 0, base64: '' };
-                }
-                """,
-                arguments: ["url": url, "referrer": referrer],
-                in: nil,
-                contentWorld: .page
-            )
-            guard let dict = jsResult as? [String: Any],
-                  let base64 = dict["base64"] as? String,
-                  !base64.isEmpty,
-                  let data = Data(base64Encoded: base64),
-                  LibraryPlanDiskCache.isValidImage(data) else {
-                return nil
-            }
-            return data
+        if let cached = LibraryPlanDiskCache.read(fileName) {
+            return cached
         }
+        try await ensureLibraryPage()
+        let url = targetURLString("\(Self.baseURL)/static/images/ui10/\(fileName)")
+        let referrer = targetURLString("\(Self.baseURL)/seatui/")
+        let jsResult = try await webView.callAsyncJavaScript(
+            """
+            try {
+                const response = await fetch(url, { credentials: 'include', referrer });
+                if (!response.ok) return { status: response.status, base64: '' };
+                const buffer = await response.arrayBuffer();
+                const bytes = new Uint8Array(buffer);
+                if (bytes.length < 4) return { status: response.status, base64: '' };
+                let binary = '';
+                const chunk = 0x8000;
+                for (let i = 0; i < bytes.length; i += chunk) {
+                    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+                }
+                return { status: response.status, base64: btoa(binary) };
+            } catch (e) {
+                return { status: 0, base64: '' };
+            }
+            """,
+            arguments: ["url": url, "referrer": referrer],
+            in: nil,
+            contentWorld: .page
+        )
+        guard let dict = jsResult as? [String: Any],
+              let base64 = dict["base64"] as? String,
+              !base64.isEmpty,
+              let data = Data(base64Encoded: base64),
+              LibraryPlanDiskCache.isValidImage(data) else {
+            return nil
+        }
+        LibraryPlanDiskCache.write(data, fileName: fileName)
+        return data
     }
 
     func fetchMyBooking() async throws -> LibraryMyBooking? {
@@ -1286,7 +1289,7 @@ final class LibraryStore: ObservableObject {
             return
         }
         errorMessage = nil
-        async let bookingTask: Void = loadMyBookingInternal()
+        async let bookingTask: Void = self.loadMyBookingInternal()
         if selectedAreaCode.isEmpty || floorAreas.isEmpty {
             await loadFloor(selectedFloorCode, preferArea: nil, remember: false)
         } else {
@@ -1452,7 +1455,7 @@ final class LibraryStore: ObservableObject {
         planError = nil
 
         do {
-            async let layoutTask = api.getSeatLayout(areaCode: areaCode)
+            async let layoutTask = self.api.getSeatLayout(areaCode: areaCode)
             let cachedImg = planImageMemoryCache.first(where: { $0.code == areaCode })?.images
             let initialImages: LibraryPlanImages
             if let cachedImg {
@@ -1654,7 +1657,7 @@ final class LibraryStore: ObservableObject {
     }
 
     private func refreshAfterMutation() async {
-        async let bookingTask: Void = loadMyBookingInternal()
+        async let bookingTask: Void = self.loadMyBookingInternal()
         if !selectedAreaCode.isEmpty {
             if viewMode == .plan {
                 await loadPlan(areaCode: selectedAreaCode, force: true)
