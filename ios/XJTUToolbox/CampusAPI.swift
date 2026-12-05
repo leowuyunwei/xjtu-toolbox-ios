@@ -404,11 +404,11 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
                 let levelDisplay = stringValue(row["DJCJMC"])?.nonEmpty ?? stringValue(row["DJCJMC_DISPLAY"])?.nonEmpty
                 let scoreText = levelDisplay ?? stringValue(row["ZCJ"]) ?? "—"
                 let regularScore = doubleValue(row["PSCJ"]).flatMap { $0 >= 0 ? $0 : nil }
-                let regularRatio = stringValue(row["PSCJXS"])?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .flatMap { ($0.isEmpty || $0 == "0") ? nil : $0 }
+                let rawRegularRatio = stringValue(row["PSCJXS"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let regularRatio: String? = (rawRegularRatio.isEmpty || rawRegularRatio == "0") ? nil : rawRegularRatio
                 let finalScore = doubleValue(row["QMCJ"]).flatMap { $0 >= 0 ? $0 : nil }
-                let finalRatio = stringValue(row["QMCJXS"])?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .flatMap { ($0.isEmpty || $0 == "0") ? nil : $0 }
+                let rawFinalRatio = stringValue(row["QMCJXS"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let finalRatio: String? = (rawFinalRatio.isEmpty || rawFinalRatio == "0") ? nil : rawFinalRatio
                 let passRaw = stringValue(row["SFJG"])
                 all.append(Grade(
                     name: name,
