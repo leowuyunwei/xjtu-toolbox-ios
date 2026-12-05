@@ -20,6 +20,7 @@ struct CampusLoginSheet: View {
         switch target {
         case .jwxt: "连接教务系统"
         case .library: "连接图书馆选座"
+        case .lms: "连接思源学堂"
         case .campusCard: "连接校园卡"
         }
     }
@@ -30,15 +31,20 @@ struct CampusLoginSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("使用学校统一身份认证")
                         .font(.headline).foregroundStyle(Color.campusInk)
-                    Text("请在学校官方登录页完成认证。此 App 不读取或保存你的密码；校外访问图书馆将自动通过学校 WebVPN 连接。")
+                    Text("请在学校官方登录页完成认证。登录一次即可共享统一认证会话并自动刷新主页；此 App 不读取或保存你的密码。")
                         .font(.caption).foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)
                     Picker("登录目标", selection: $target) {
-                        Text("教务系统").tag(LoginTarget.jwxt)
+                        Text("教务").tag(LoginTarget.jwxt)
                         Text("图书馆").tag(LoginTarget.library)
+                        Text("思源学堂").tag(LoginTarget.lms)
                         Text("校园卡").tag(LoginTarget.campusCard)
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: target) { _, _ in
+                        isFinishing = false
+                        cardPortalReady = false
+                    }
                 }
                 .padding(16)
 
@@ -53,8 +59,8 @@ struct CampusLoginSheet: View {
                 }
                 .id(target)
                 .overlay {
-                    if isFinishing {
-                        ProgressView("正在同步安全会话…")
+                    if isFinishing && target != .campusCard {
+                        ProgressView("认证成功，正在返回并刷新主页…")
                             .padding(18)
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                     } else if cardPortalReady && target == .campusCard {
@@ -112,6 +118,7 @@ private struct CampusAuthWebView: UIViewRepresentable {
         private var probeTimeoutTask: Task<Void, Never>?
 
         private let jwxtURL = URL(string: "https://jwxt.xjtu.edu.cn/jwapp/sys/homeapp/index.do")!
+        private let lmsCasURL = URL(string: "https://lms.xjtu.edu.cn/api/cas-login")!
         private let cardURL = URL(string: "https://ncard.xjtu.edu.cn/berserker-base/redirect?type=login&loginFrom=h5&synAccessSource=h5")!
         private let directLibraryURL = URL(string: "http://rg.lib.xjtu.edu.cn:8086/seat/")!
         private var webvpnLibraryURL: URL {
@@ -127,6 +134,8 @@ private struct CampusAuthWebView: UIViewRepresentable {
             switch parent.target {
             case .jwxt:
                 webView.load(URLRequest(url: jwxtURL))
+            case .lms:
+                webView.load(URLRequest(url: lmsCasURL))
             case .campusCard:
                 webView.load(URLRequest(url: cardURL))
             case .library:
@@ -179,16 +188,31 @@ private struct CampusAuthWebView: UIViewRepresentable {
             switch parent.target {
             case .jwxt:
                 guard url.host == "jwxt.xjtu.edu.cn" else { return }
-                if !didRetryJwxtEntry {
+                if url.query?.contains("ticket=") == true, !didRetryJwxtEntry {
                     didRetryJwxtEntry = true
                     webView.load(URLRequest(url: jwxtURL))
                     return
                 }
-                emitCompletion(from: webView, ticket: ticket)
+                webView.evaluateJavaScript("Boolean(document.getElementById('loginForm'))") { [weak self, weak webView] result, _ in
+                    guard let self, let webView, !self.didComplete else { return }
+                    if (result as? Bool) == true { return }
+                    self.emitCompletion(from: webView, ticket: ticket)
+                }
+
+            case .lms:
+                guard WebVPNCodec.isAtTargetSite(url.absoluteString, targetHost: "lms.xjtu.edu.cn"),
+                      !url.path.hasPrefix("/api/cas-login") else { return }
+                webView.evaluateJavaScript("Boolean(document.getElementById('loginForm'))") { [weak self, weak webView] result, _ in
+                    guard let self, let webView, !self.didComplete else { return }
+                    if (result as? Bool) == true { return }
+                    self.emitCompletion(from: webView, ticket: ticket)
+                }
 
             case .campusCard:
-                guard url.host == "ncard.xjtu.edu.cn", ticket?.isEmpty == false else { return }
-                emitCompletion(from: webView, ticket: ticket)
+                guard url.host == "ncard.xjtu.edu.cn" else { return }
+                if ticket?.isEmpty == false || !url.path.contains("redirect") {
+                    emitCompletion(from: webView, ticket: ticket)
+                }
 
             case .library:
                 if WebVPNCodec.isLoginLanding(url), !didRedirectWebVPNLanding {

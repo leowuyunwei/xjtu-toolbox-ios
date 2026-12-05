@@ -2,112 +2,364 @@ import SwiftUI
 
 struct CourseRow: View {
     let course: Course
+
     var body: some View {
         HStack(spacing: 14) {
-            VStack(spacing: 3) {
-                Text("第 \(course.start)-\(course.end) 节").font(.caption.weight(.bold))
-                if !course.weeksText.isEmpty {
-                    Text(course.weeksText).font(.caption2).foregroundStyle(Color.campusMuted).lineLimit(2)
+            VStack(spacing: 4) {
+                Text("第 \(course.start)-\(course.end) 节")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.campusInk)
+                if !course.timeRangeText.isEmpty {
+                    Text(course.timeRangeText)
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Color.campusBlue)
                 }
-            }.frame(width: 62)
-            RoundedRectangle(cornerRadius: 2).fill(course.color).frame(width: 4)
+                if !course.weeksText.isEmpty {
+                    Text(course.weeksText)
+                        .font(.caption2)
+                        .foregroundStyle(Color.campusMuted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .frame(width: 72)
+
+            RoundedRectangle(cornerRadius: 2)
+                .fill(course.color)
+                .frame(width: 4)
+
             VStack(alignment: .leading, spacing: 7) {
-                Text(course.name).font(.headline).foregroundStyle(Color.campusInk)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(course.name)
+                        .font(.headline)
+                        .foregroundStyle(Color.campusInk)
+                    if !course.courseType.isEmpty {
+                        Text(course.courseType)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(course.color)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(course.color.opacity(0.11), in: Capsule())
+                    }
+                }
                 if !course.room.isEmpty || !course.teacher.isEmpty {
                     HStack(spacing: 12) {
-                        if !course.room.isEmpty { Label(course.room, systemImage: "mappin.and.ellipse") }
-                        if !course.teacher.isEmpty { Label(course.teacher, systemImage: "person") }
-                    }.font(.caption).foregroundStyle(Color.campusMuted)
+                        if !course.room.isEmpty {
+                            Label(course.room, systemImage: "mappin.and.ellipse")
+                        }
+                        if !course.teacher.isEmpty {
+                            Label(course.teacher, systemImage: "person")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color.campusMuted)
                 }
             }
             Spacer(minLength: 0)
-        }.padding(15).campusCard()
+        }
+        .padding(15)
+        .campusCard()
     }
 }
 
 struct GradeView: View {
     @EnvironmentObject private var store: CampusStore
+    @State private var selectedTerm: String = "ALL"
+    @State private var expandedIds: Set<String> = []
+
+    private var availableTerms: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for g in store.grades {
+            if !seen.contains(g.termCode) {
+                seen.insert(g.termCode)
+                result.append(g.termCode)
+            }
+        }
+        return result.sorted(by: >)
+    }
+
+    private var displayedGrades: [Grade] {
+        if selectedTerm == "ALL" {
+            return store.grades
+        }
+        return store.grades.filter { $0.termCode == selectedTerm }
+    }
+
+    private var filteredGPA: Double {
+        CampusStore.calculateGPA(for: displayedGrades)
+    }
+
+    private var filteredWeightedScore: Double? {
+        CampusStore.calculateWeightedScore(for: displayedGrades)
+    }
+
+    private var totalCredits: Double {
+        displayedGrades.reduce(0.0) { $0 + $1.credits }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("按学分加权 · 教务系统成绩").font(.subheadline).foregroundStyle(.white.opacity(0.86))
-                    Text(store.grades.isEmpty ? "—" : String(format: "%.2f", store.gpa))
-                        .font(.system(size: 48, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                    Text("加权平均绩点").font(.caption).foregroundStyle(.white.opacity(0.80))
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
-                    .background(LinearGradient(colors: [.campusBlue, .campusPurple], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
+                summaryHeaderCard
+
+                if !availableTerms.isEmpty {
+                    termFilterStrip
+                }
 
                 HStack {
-                    SectionTitle(title: "课程成绩", subtitle: "共 \(store.grades.count) 条有效记录")
+                    SectionTitle(
+                        title: selectedTerm == "ALL" ? "全部课程成绩" : XjtuBellTime.displayTerm(selectedTerm),
+                        subtitle: "共 \(displayedGrades.count) 门 · \(totalCredits.formatted()) 学分（点击卡片展开平时/期末明细）"
+                    )
                     Spacer()
-                    Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                        .disabled(store.isLoading)
+                    Button {
+                        Task { await store.refresh(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(store.isLoading)
                 }
+
                 if !store.isAuthenticated {
                     LoginPrompt(title: "连接教务系统查看成绩", detail: "使用学校统一身份认证登录。", target: .jwxt)
                 } else if store.grades.isEmpty && store.isLoading {
                     ProgressView("正在读取成绩…").frame(maxWidth: .infinity).padding(24)
-                } else if store.grades.isEmpty {
+                } else if displayedGrades.isEmpty {
                     EmptyState(icon: "graduationcap", title: "暂时没有成绩记录", detail: "请稍后刷新，或确认教务系统已发布成绩。")
                 } else {
-                    ForEach(store.grades) { grade in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(grade.name).font(.subheadline.weight(.semibold)).foregroundStyle(Color.campusInk)
-                                Text("学期 \(grade.termCode) · \(grade.credits.formatted()) 学分")
-                                    .font(.caption).foregroundStyle(Color.campusMuted)
+                    ForEach(displayedGrades) { grade in
+                        GradeItemCard(
+                            grade: grade,
+                            isExpanded: expandedIds.contains(grade.id),
+                            onToggle: {
+                                if expandedIds.contains(grade.id) {
+                                    expandedIds.remove(grade.id)
+                                } else {
+                                    expandedIds.insert(grade.id)
+                                }
                             }
-                            Spacer(minLength: 8)
-                            Text(String(format: "%.2f", grade.points)).font(.caption.weight(.semibold)).foregroundStyle(Color.campusBlue)
-                                .padding(.horizontal, 9).padding(.vertical, 6).background(Color.campusBlue.opacity(0.08), in: Capsule())
-                            Text(grade.score).font(.title3.bold().monospacedDigit()).foregroundStyle(Color.campusInk).frame(minWidth: 38, alignment: .trailing)
-                        }.padding(16).campusCard()
+                        )
                     }
                 }
-                if let message = store.statusMessage { InlineMessage(text: message, icon: "exclamationmark.triangle.fill") }
-            }.padding(20)
+
+                if let message = store.statusMessage {
+                    InlineMessage(text: message, icon: "exclamationmark.triangle.fill")
+                }
+            }
+            .padding(20)
         }
-        .refreshable { await store.refresh() }
+        .refreshable { await store.refresh(force: true) }
         .background(Color.campusCanvas.ignoresSafeArea())
-        .navigationTitle("成绩与 GPA").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("成绩与 GPA")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var summaryHeaderCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(selectedTerm == "ALL" ? "全学程按学分加权 · 教务系统成绩" : "\(XjtuBellTime.displayTerm(selectedTerm)) · 按学分加权")
+                .font(.subheadline)
+                .foregroundStyle(Color.white.opacity(0.86))
+
+            HStack(alignment: .lastTextBaseline, spacing: 24) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(displayedGrades.isEmpty ? "—" : String(format: "%.2f", filteredGPA))
+                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.white)
+                    Text("加权平均绩点 (GPA)")
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.82))
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(filteredWeightedScore.map { String(format: "%.2f", $0) } ?? "—")
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.white)
+                    Text("百分制加权均分")
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.82))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(22)
+        .background(
+            LinearGradient(
+                colors: [Color.campusBlue, Color.campusPurple],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 24)
+        )
+    }
+
+    private var termFilterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                termChip(label: "全部学期", value: "ALL")
+                ForEach(availableTerms, id: \.self) { code in
+                    termChip(label: XjtuBellTime.displayTerm(code), value: code)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func termChip(label: String, value: String) -> some View {
+        let active = selectedTerm == value
+        return Button {
+            selectedTerm = value
+        } label: {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(active ? Color.white : Color.campusInk)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .background(active ? Color.campusBlue : Color.white, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct GradeItemCard: View {
+    let grade: Grade
+    let isExpanded: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Text(grade.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.campusInk)
+                            if !grade.passed {
+                                Text("未通过")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(Color.campusOrange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.campusOrange.opacity(0.12), in: Capsule())
+                            }
+                        }
+                        Text("\(XjtuBellTime.displayTerm(grade.termCode)) · \(grade.credits.formatted()) 学分")
+                            .font(.caption)
+                            .foregroundStyle(Color.campusMuted)
+                    }
+                    Spacer(minLength: 8)
+                    Text(String(format: "%.2f", grade.points))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.campusBlue)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(Color.campusBlue.opacity(0.08), in: Capsule())
+                    Text(grade.score)
+                        .font(.title3.bold().monospacedDigit())
+                        .foregroundStyle(grade.passed ? Color.campusInk : Color.campusOrange)
+                        .frame(minWidth: 40, alignment: .trailing)
+                }
+
+                if isExpanded && grade.hasDetailBreakdown {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 14) {
+                            if let reg = grade.regularScore {
+                                let ratioPart = grade.regularRatio.map { " (\($0)%)" } ?? ""
+                                Label("平时 \(reg.formatted())\(ratioPart)", systemImage: "checklist")
+                            }
+                            if let fin = grade.finalScore {
+                                let ratioPart = grade.finalRatio.map { " (\($0)%)" } ?? ""
+                                Label("期末 \(fin.formatted())\(ratioPart)", systemImage: "doc.text")
+                            }
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.campusInk)
+
+                        let tags = [
+                            grade.category.isEmpty ? nil : grade.category,
+                            grade.examProp.isEmpty ? nil : grade.examProp,
+                            grade.courseCode.isEmpty ? nil : "课程号 \(grade.courseCode)"
+                        ].compactMap { $0 }
+
+                        if !tags.isEmpty {
+                            Text(tags.joined(separator: " · "))
+                                .font(.caption2)
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .campusCard()
+        }
+        .buttonStyle(.plain)
     }
 }
 
 struct CampusCardView: View {
     @EnvironmentObject private var store: CampusStore
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 15) {
-                HStack { Label("校园卡", systemImage: "wave.3.right").font(.subheadline.weight(.semibold)); Spacer(); Image(systemName: "creditcard.fill") }
+                HStack {
+                    Label("校园卡", systemImage: "wave.3.right").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "creditcard.fill")
+                }
                 Text("校园卡余额与流水")
                     .font(.title2.bold())
                 Text("由西安交通大学校园卡官方网页展示实时信息。")
-                    .font(.caption).foregroundStyle(.white.opacity(0.86))
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.86))
             }
-            .foregroundStyle(.white).padding(22)
+            .foregroundStyle(Color.white)
+            .padding(22)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LinearGradient(colors: [Color(red: 0.99, green: 0.61, blue: 0.30), Color(red: 0.94, green: 0.39, blue: 0.35)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
+            .background(
+                LinearGradient(
+                    colors: [Color(red: 0.99, green: 0.61, blue: 0.30), Color(red: 0.94, green: 0.39, blue: 0.35)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 24)
+            )
 
             VStack(alignment: .leading, spacing: 12) {
                 Text("打开学校官方校园卡页面")
-                    .font(.headline).foregroundStyle(Color.campusInk)
-                Text("在内置网页中完成学校单点登录，然后查看余额和交易记录。认证过程由学校网页处理；此 App 不读取或保存密码。")
-                    .font(.subheadline).foregroundStyle(Color.campusMuted).fixedSize(horizontal: false, vertical: true)
-                Button { store.loginRequest = .campusCard } label: {
+                    .font(.headline)
+                    .foregroundStyle(Color.campusInk)
+                Text("在内置网页中完成学校单点登录，即可查看实时余额、消费账单与充值服务。认证过程由学校网页处理；此 App 不读取或保存密码。")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.campusMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    store.loginRequest = .campusCard
+                } label: {
                     Label(store.isCardPortalConnected ? "继续打开校园卡" : "连接校园卡", systemImage: "arrow.up.right.square")
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 16).padding(.vertical, 11).background(Color.campusBlue, in: Capsule())
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(Color.campusBlue, in: Capsule())
                 }
                 if store.isCardPortalConnected {
-                    Text("校园卡官方网页已打开；关闭网页后可从这里再次进入。")
-                        .font(.caption).foregroundStyle(Color.campusGreen)
+                    Text("校园卡官方网页已连接；关闭网页后可从这里再次进入。")
+                        .font(.caption)
+                        .foregroundStyle(Color.campusGreen)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(18).campusCard()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .campusCard()
+
             Spacer(minLength: 0)
         }
         .padding(20)
         .background(Color.campusCanvas.ignoresSafeArea())
-        .navigationTitle("校园卡").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("校园卡")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

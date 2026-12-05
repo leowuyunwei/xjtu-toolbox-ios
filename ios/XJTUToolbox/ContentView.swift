@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootTabView: View {
     @EnvironmentObject private var store: CampusStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var activeLogin: LoginTarget?
 
     var body: some View {
@@ -26,21 +27,30 @@ struct RootTabView: View {
                 .opacity(0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+            CampusAPIWebViewHost(webView: store.lms.api.webView)
+                .frame(width: 1, height: 1)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .background(Color.campusCanvas)
-        .sheet(item: $activeLogin) { target in
+        .sheet(
+            item: $activeLogin,
+            onDismiss: {
+                Task { await store.syncAfterLoginSheetDismissed() }
+            }
+        ) { target in
             CampusLoginSheet(initialTarget: target) { completedTarget, cookies, _ in
                 switch completedTarget {
                 case .jwxt:
-                    Task {
-                        await store.completeLogin(cookies: cookies)
-                        activeLogin = nil
-                    }
+                    activeLogin = nil
+                    Task { await store.completeLogin(cookies: cookies) }
                 case .library:
-                    Task {
-                        await store.completeLibraryLogin(cookies: cookies)
-                        activeLogin = nil
-                    }
+                    activeLogin = nil
+                    Task { await store.completeLibraryLogin(cookies: cookies) }
+                case .lms:
+                    activeLogin = nil
+                    Task { await store.completeLmsLogin(cookies: cookies) }
                 case .campusCard:
                     Task { await store.completeCardPortal(cookies: cookies) }
                 }
@@ -54,7 +64,10 @@ struct RootTabView: View {
             activeLogin = target
             store.loginRequest = nil
         }
-        .tint(.campusBlue)
+        .onChange(of: scenePhase) { _, newPhase in
+            store.handleScenePhaseChange(newPhase)
+        }
+        .tint(Color.campusBlue)
     }
 }
 
@@ -66,152 +79,389 @@ struct HomeView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(Date.now.formatted(.dateTime.month(.wide).day().weekday(.wide)))
-                            .font(.subheadline).foregroundStyle(Color.campusMuted)
-                        Text("交大校园助手")
-                            .font(.system(size: 27, weight: .bold, design: .rounded)).foregroundStyle(Color.campusInk)
+                headerBar
+
+                if store.isSyncingAfterLogin {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("登录成功，正在自动刷新课表、成绩与待办数据…")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.campusBlue)
+                        Spacer(minLength: 0)
                     }
-                    Spacer()
-                    Button { Task { await store.refresh() } } label: {
-                        Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
-                            .font(.system(size: 17, weight: .medium)).foregroundStyle(Color.campusInk)
-                            .padding(12).background(.white, in: Circle())
-                    }
-                    .disabled(store.isLoading)
+                    .padding(13)
+                    .background(Color.campusBlue.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
                 }
 
-                if !store.isAuthenticated {
-                    LoginPrompt(title: "连接校园账号", detail: "登录后同步你的教务课表和成绩。", target: .jwxt)
+                if !store.isAuthenticated && !store.isSyncingAfterLogin {
+                    LoginPrompt(title: "连接校园账号", detail: "登录一次即可持久保存会话，自动同步课表、成绩、考试与思源学堂。", target: .jwxt)
                 } else {
-                    VStack(alignment: .leading, spacing: 13) {
-                        HStack {
-                            Label("今日课表", systemImage: "sun.max.fill")
-                                .font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.88))
-                            Spacer()
-                            Text("星期\(weekdayNames[store.todayWeekday - 1])")
-                                .font(.caption.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(.white.opacity(0.17), in: Capsule())
-                            Text(store.currentWeekLabel)
-                                .font(.caption.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(.white.opacity(0.17), in: Capsule())
-                        }
-                        if let first = store.courses(on: store.todayWeekday).first {
-                            Text("今天共 \(store.courses(on: store.todayWeekday).count) 门课程")
-                                .font(.title2.weight(.bold)).foregroundStyle(.white)
-                            HStack(spacing: 10) {
-                                Image(systemName: "clock.fill")
-                                Text("第 \(first.start)-\(first.end) 节 · \(first.name)")
-                                Spacer(minLength: 0)
-                            }
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.94))
-                            .padding(13).background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 15))
-                            if !first.room.isEmpty {
-                                Text(first.room).font(.caption).foregroundStyle(.white.opacity(0.8))
-                            }
-                        } else {
-                            Text("今天没有排课")
-                                .font(.title2.weight(.bold)).foregroundStyle(.white)
-                            Text("课表来自教务系统 · 学期 \(store.termCode ?? "—")")
-                                .font(.caption).foregroundStyle(.white.opacity(0.8))
-                        }
-                    }
-                    .padding(20)
-                    .background(LinearGradient(colors: [.campusBlue, Color(red: 0.34, green: 0.50, blue: 0.98)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 26))
+                    todayScheduleHeroCard
                 }
 
                 if let message = store.statusMessage {
                     InlineMessage(text: message, icon: "exclamationmark.triangle.fill")
                 }
 
+                if let upcoming = store.upcomingExam {
+                    HomeUpcomingExamCard(upcoming: upcoming)
+                }
+
+                HomeUrgentLmsCard(lms: store.lms)
+
                 HomeLibraryActiveCard(library: store.library)
 
                 LazyVGrid(columns: columns, spacing: 12) {
-                    NavigationLink(destination: CampusCardView()) {
-                        SummaryTile(title: "校园卡", value: "官方网页", caption: "余额与流水", icon: "creditcard.fill", color: .campusOrange)
+                    NavigationLink(destination: EmptyClassroomView(roomStore: store.emptyRoom)) {
+                        SummaryTile(
+                            title: "空闲教室",
+                            value: "免登录速查",
+                            caption: "四校区全天节次与直查",
+                            icon: "building.2.fill",
+                            color: Color.campusTeal
+                        )
                     }
                     NavigationLink(destination: GradeView()) {
-                        SummaryTile(title: "加权平均绩点", value: store.grades.isEmpty ? "—" : String(format: "%.2f", store.gpa), caption: store.grades.isEmpty ? "登录教务系统查看" : "\(store.grades.count) 条成绩记录", icon: "chart.bar.fill", color: .campusPurple)
+                        let scoreCap = store.weightedAverageScore.map { String(format: "均分 %.1f · \(store.grades.count) 门", $0) }
+                            ?? (store.grades.isEmpty ? "登录教务查看" : "\(store.grades.count) 条成绩记录")
+                        SummaryTile(
+                            title: "加权平均绩点",
+                            value: store.grades.isEmpty ? "—" : String(format: "%.2f", store.gpa),
+                            caption: scoreCap,
+                            icon: "chart.bar.fill",
+                            color: Color.campusPurple
+                        )
                     }
                 }
                 .buttonStyle(.plain)
 
                 HStack {
-                    SectionTitle(title: "校园服务", subtitle: "已连接的真实数据")
+                    SectionTitle(title: "校园服务", subtitle: "已接入的真实校园功能")
                     Spacer()
                     if store.isLoading { ProgressView().controlSize(.small) }
                 }
+
                 LazyVGrid(columns: columns, spacing: 12) {
-                    HomeServiceLink(title: "图书馆选座", subtitle: "平面图选座与签到", icon: "chair.lounge.fill", color: .campusGreen, destination: LibraryView(library: store.library))
-                    HomeServiceLink(title: "我的课表", subtitle: "教务系统实时查询", icon: "calendar", color: .campusBlue, destination: ScheduleView())
-                    HomeServiceLink(title: "成绩与 GPA", subtitle: "教务系统成绩单", icon: "graduationcap.fill", color: .campusPurple, destination: GradeView())
-                    HomeServiceLink(title: "校园卡", subtitle: "余额与近期流水", icon: "creditcard.fill", color: .campusOrange, destination: CampusCardView())
+                    HomeServiceLink(title: "图书馆选座", subtitle: "平面图选座与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
+                    HomeServiceLink(title: "思源学堂", subtitle: "作业 DDL 与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
+                    HomeServiceLink(title: "空闲教室", subtitle: "全天课表快照与直查", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
+                    HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
+                    HomeServiceLink(title: "成绩与 GPA", subtitle: "平时/期末明细与均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
+                    HomeServiceLink(title: "我的课表", subtitle: "支持按周浏览全学期", icon: "calendar", color: Color.campusBlue, destination: ScheduleView())
+                    HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
+                    HomeServiceLink(title: "校园卡", subtitle: "余额与近期流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                 }
 
                 if let updated = store.lastUpdated {
-                    Text("数据更新时间：\(updated.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption2).foregroundStyle(Color.campusMuted)
+                    Text("数据更新时间：\(updated.formatted(date: .omitted, time: .shortened)) · 会话自动保活已开启")
+                        .font(.caption2)
+                        .foregroundStyle(Color.campusMuted)
                 }
             }
-            .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 30)
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 30)
         }
-        .refreshable { await store.refresh() }
+        .refreshable { await store.refresh(force: true) }
         .background(Color.campusCanvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var headerBar: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(Date.now.formatted(.dateTime.month(.wide).day().weekday(.wide)))
+                    .font(.subheadline)
+                    .foregroundStyle(Color.campusMuted)
+                Text("交大校园助手")
+                    .font(.system(size: 27, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color.campusInk)
+            }
+            Spacer()
+            Button {
+                Task { await store.refresh(force: true) }
+            } label: {
+                Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Color.campusInk)
+                    .padding(12)
+                    .background(Color.white, in: Circle())
+            }
+            .disabled(store.isLoading)
+        }
+    }
+
+    private var todayScheduleHeroCard: some View {
+        let todayList = store.courses(on: store.todayWeekday)
+        return NavigationLink(destination: ScheduleView()) {
+            VStack(alignment: .leading, spacing: 13) {
+                HStack {
+                    Label("今日课表", systemImage: "sun.max.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                    Spacer()
+                    Text("星期\(weekdayNames[store.todayWeekday - 1])")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.17), in: Capsule())
+                    Text(store.currentWeekLabel)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.17), in: Capsule())
+                }
+
+                if store.isLoading && store.courses.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(Color.white)
+                        Text("正在同步教务课表…")
+                            .font(.headline)
+                            .foregroundStyle(Color.white)
+                    }
+                    .padding(.vertical, 6)
+                } else if let first = todayList.first {
+                    Text("今天共 \(todayList.count) 门课程")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(Color.white)
+                    HStack(spacing: 10) {
+                        Image(systemName: "clock.fill")
+                        Text("第 \(first.start)-\(first.end) 节 (\(first.timeRangeText)) · \(first.name)")
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.white.opacity(0.94))
+                    .padding(13)
+                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 15))
+                    if !first.room.isEmpty {
+                        Text("\(first.room) · \(store.displayTermName)")
+                            .font(.caption)
+                            .foregroundStyle(Color.white.opacity(0.82))
+                    }
+                } else {
+                    Text("今天没有排课")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(Color.white)
+                    Text("课表来自教务系统 · \(store.displayTermName)")
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.82))
+                }
+            }
+            .padding(20)
+            .background(
+                LinearGradient(
+                    colors: [Color.campusBlue, Color(red: 0.34, green: 0.50, blue: 0.98)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 26)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct HomeUpcomingExamCard: View {
+    let upcoming: ExamCountdown.Upcoming
+
+    var body: some View {
+        let urgent = upcoming.daysLeft <= ExamCountdown.soonDays
+        let tint = urgent ? Color.campusPink : Color.campusPurple
+        NavigationLink(destination: ExamScheduleView()) {
+            HStack(spacing: 12) {
+                Image(systemName: "pencil.and.list.clipboard")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 40, height: 40)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("最近考试：\(upcoming.exam.courseName)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.campusInk)
+                        .lineLimit(1)
+                    Text([upcoming.exam.examDate, upcoming.exam.examTime, upcoming.exam.location].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(Color.campusMuted)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Text(upcoming.label)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(tint.opacity(0.11), in: Capsule())
+            }
+            .padding(15)
+            .campusCard()
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct HomeUrgentLmsCard: View {
+    @ObservedObject var lms: LmsStore
+
+    var body: some View {
+        if let first = lms.todos.first {
+            NavigationLink(destination: LmsView(lms: lms)) {
+                HStack(spacing: 12) {
+                    Image(systemName: "book.pages.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.campusTeal)
+                        .frame(width: 40, height: 40)
+                        .background(Color.campusTeal.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("思源学堂待办（\(lms.todos.count) 项）：\(first.title)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.campusInk)
+                            .lineLimit(1)
+                        Text("\(first.courseName) · \(first.remainingText)")
+                            .font(.caption)
+                            .foregroundStyle(first.isUrgent ? Color.campusOrange : Color.campusMuted)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.campusMuted)
+                }
+                .padding(15)
+                .campusCard()
+            }
+            .buttonStyle(.plain)
+        }
     }
 }
 
 struct ScheduleView: View {
     @EnvironmentObject private var store: CampusStore
     @State private var weekday = Calendar.current.component(.weekday, from: .now).mapToMondayFirst
+    @State private var selectedWeek: Int?
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+
+    private var effectiveWeek: Int {
+        if let selectedWeek, selectedWeek > 0 { return selectedWeek }
+        if let cw = store.currentWeek, cw > 0 { return cw }
+        return 1
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(store.currentWeekLabel) · 学期 \(store.termCode ?? "—")").font(.subheadline).foregroundStyle(Color.campusMuted)
-                    Text("我的课表").font(.largeTitle.bold()).foregroundStyle(Color.campusInk)
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        let seasonNote = XjtuBellTime.isSummerTime() ? "夏季作息" : "冬季作息"
+                        Text("\(store.displayTermName) · \(seasonNote)")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.campusMuted)
+                        Text("我的课表")
+                            .font(.largeTitle.bold())
+                            .foregroundStyle(Color.campusInk)
+                    }
+                    Spacer()
+                    if let cw = store.currentWeek, cw > 0, effectiveWeek != cw {
+                        Button("回到本周(第\(cw)周)") {
+                            selectedWeek = cw
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.campusBlue)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(Color.campusBlue.opacity(0.10), in: Capsule())
+                    }
                 }
+
+                if store.isAuthenticated && store.totalWeeks > 0 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(1...max(1, store.totalWeeks), id: \.self) { wk in
+                                let isSelected = effectiveWeek == wk
+                                let isCurrent = store.currentWeek == wk
+                                Button {
+                                    selectedWeek = wk
+                                } label: {
+                                    Text(isCurrent ? "第\(wk)周·本" : "第\(wk)周")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(isSelected ? Color.white : (isCurrent ? Color.campusBlue : Color.campusInk))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(isSelected ? Color.campusBlue : Color.white, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
                 HStack(spacing: 0) {
                     ForEach(1...7, id: \.self) { day in
                         Button { weekday = day } label: {
                             VStack(spacing: 8) {
                                 Text(weekdays[day - 1]).font(.subheadline.weight(.semibold))
-                                Circle().fill(weekday == day ? Color.campusBlue : .clear).frame(width: 5, height: 5)
+                                Circle().fill(weekday == day ? Color.campusBlue : Color.clear).frame(width: 5, height: 5)
                             }
                             .foregroundStyle(weekday == day ? Color.campusBlue : Color.campusMuted)
-                            .frame(maxWidth: .infinity).padding(.vertical, 12)
-                            .background(weekday == day ? Color.campusBlue.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 14))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(weekday == day ? Color.campusBlue.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
                         }
                         .buttonStyle(.plain)
                     }
                 }
+
                 HStack {
-                    Text("星期\(weekdays[weekday - 1])").font(.title3.bold())
+                    Text("第 \(effectiveWeek) 周 · 星期\(weekdays[weekday - 1])")
+                        .font(.title3.bold())
+                        .foregroundStyle(Color.campusInk)
                     Spacer()
-                    Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                        .disabled(store.isLoading)
+                    Button {
+                        Task { await store.refresh(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(store.isLoading)
                 }
+
+                let dayCourses = store.courses(on: weekday, week: effectiveWeek)
+
                 if !store.isAuthenticated {
-                    LoginPrompt(title: "先连接教务账号", detail: "课表将从西安交通大学教务系统读取。", target: .jwxt)
+                    LoginPrompt(title: "先连接教务账号", detail: "课表将从西安交通大学教务系统实时读取。", target: .jwxt)
                 } else if store.isLoading && store.courses.isEmpty {
                     ProgressView("正在读取教务课表…").frame(maxWidth: .infinity).padding(24)
-                } else if store.currentWeek == nil {
-                    EmptyState(icon: "calendar.badge.exclamationmark", title: "无法确定当前教学周", detail: "请稍后刷新课表，避免显示错误周次的课程。")
-                } else if store.currentWeek == 0 {
-                    EmptyState(icon: "calendar", title: "当前不在授课周", detail: "学期尚未开始或已结束。")
-                } else if store.courses(on: weekday).isEmpty {
-                    EmptyState(icon: "calendar", title: "当天没有课表记录", detail: "如果教务系统暂时没有返回数据，请稍后刷新。")
+                } else if store.currentWeek == nil && selectedWeek == nil {
+                    EmptyState(icon: "calendar.badge.exclamationmark", title: "无法确定当前教学周", detail: "请下拉刷新，或点击上方周次条手动浏览对应周课表。")
+                } else if store.currentWeek == 0 && selectedWeek == nil {
+                    EmptyState(icon: "calendar", title: "当前不在授课周", detail: "学期尚未开始或已放假，可点击上方周次条预览任意教学周课表。")
+                } else if dayCourses.isEmpty {
+                    EmptyState(icon: "calendar", title: "第 \(effectiveWeek) 周星期\(weekdays[weekday - 1])没有排课", detail: "可切换其他星期或周次查看。")
                 } else {
-                    ForEach(store.courses(on: weekday)) { course in CourseRow(course: course) }
+                    ForEach(dayCourses) { course in
+                        CourseRow(course: course)
+                    }
                 }
-                if let message = store.statusMessage { InlineMessage(text: message, icon: "exclamationmark.triangle.fill") }
+
+                if let message = store.statusMessage {
+                    InlineMessage(text: message, icon: "exclamationmark.triangle.fill")
+                }
             }
             .padding(20)
         }
-        .refreshable { await store.refresh() }
+        .onAppear {
+            if selectedWeek == nil, let cw = store.currentWeek, cw > 0 {
+                selectedWeek = cw
+            }
+        }
+        .onChange(of: store.currentWeek) { _, newWeek in
+            if selectedWeek == nil, let nw = newWeek, nw > 0 {
+                selectedWeek = nw
+            }
+        }
+        .refreshable { await store.refresh(force: true) }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("课表")
         .navigationBarTitleDisplayMode(.inline)
@@ -254,6 +504,7 @@ struct HomeLibraryActiveCard: View {
 struct ToolsView: View {
     @EnvironmentObject private var store: CampusStore
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -262,16 +513,23 @@ struct ToolsView: View {
                     Text("校园工具箱").font(.largeTitle.bold()).foregroundStyle(Color.campusInk)
                 }
                 LazyVGrid(columns: columns, spacing: 13) {
-                    HomeServiceLink(title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: .campusGreen, destination: LibraryView(library: store.library))
-                    HomeServiceLink(title: "成绩与 GPA", subtitle: "教务成绩单", icon: "graduationcap.fill", color: .campusPurple, destination: GradeView())
-                    HomeServiceLink(title: "校园卡", subtitle: "余额与消费流水", icon: "creditcard.fill", color: .campusOrange, destination: CampusCardView())
-                    HomeServiceLink(title: "我的课表", subtitle: "当前学期", icon: "calendar", color: .campusBlue, destination: ScheduleView())
-                    HomeServiceLink(title: "其他功能", subtitle: "查看接入状态", icon: "ellipsis.circle.fill", color: .campusMuted, destination: PendingFeaturesView())
+                    HomeServiceLink(title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
+                    HomeServiceLink(title: "思源学堂", subtitle: "待交作业与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
+                    HomeServiceLink(title: "空闲教室", subtitle: "全天快照与教务直查", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
+                    HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
+                    HomeServiceLink(title: "成绩与 GPA", subtitle: "平时期末明细与均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
+                    HomeServiceLink(title: "我的课表", subtitle: "全学期周次浏览", icon: "calendar", color: Color.campusBlue, destination: ScheduleView())
+                    HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
+                    HomeServiceLink(title: "WebVPN 工具", subtitle: "校外内网链接互转", icon: "network.badge.shield.half.filled", color: Color.campusPurple, destination: WebVPNToolView())
+                    HomeServiceLink(title: "校园卡", subtitle: "余额与消费流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
+                    HomeServiceLink(title: "功能说明", subtitle: "查看模块接入状态", icon: "ellipsis.circle.fill", color: Color.campusMuted, destination: PendingFeaturesView())
                 }
-            }.padding(20)
+            }
+            .padding(20)
         }
         .background(Color.campusCanvas.ignoresSafeArea())
-        .navigationTitle("工具").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("工具")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -283,60 +541,96 @@ struct ProfileView: View {
             VStack(spacing: 18) {
                 VStack(spacing: 12) {
                     Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 66)).symbolRenderingMode(.palette).foregroundStyle(.white, Color.campusBlue)
-                    Text(store.isAuthenticated ? "教务账号已连接" : "尚未连接校园账号")
-                        .font(.title2.bold()).foregroundStyle(Color.campusInk)
-                    Text(store.isAuthenticated ? "会话由学校统一认证管理" : "使用学校官方登录页安全连接")
-                        .font(.subheadline).foregroundStyle(Color.campusMuted)
+                        .font(.system(size: 66))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(Color.white, Color.campusBlue)
+                    Text(store.isAuthenticated ? "校园统一认证已连接" : "尚未连接校园账号")
+                        .font(.title2.bold())
+                        .foregroundStyle(Color.campusInk)
+                    Text(store.isAuthenticated ? "已启用持久化 Cookie 与自动无感续签保活" : "使用学校官方登录页安全连接")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.campusMuted)
                     Button { store.loginRequest = .jwxt } label: {
-                        Label(store.isAuthenticated ? "重新登录教务" : "连接教务账号", systemImage: "person.badge.key.fill")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 18).padding(.vertical, 12).background(Color.campusBlue, in: Capsule())
+                        Label(store.isAuthenticated ? "重新验证统一认证" : "连接校园账号", systemImage: "person.badge.key.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .background(Color.campusBlue, in: Capsule())
                     }
                     Button { store.loginRequest = .campusCard } label: {
                         Label(store.isCardPortalConnected ? "重新打开校园卡" : "打开校园卡", systemImage: "creditcard")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(Color.campusBlue)
-                            .padding(.horizontal, 18).padding(.vertical, 12).background(Color.campusBlue.opacity(0.08), in: Capsule())
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.campusBlue)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .background(Color.campusBlue.opacity(0.08), in: Capsule())
                     }
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, 28).campusCard()
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+                .campusCard()
 
                 VStack(spacing: 0) {
-                    ProfileRow(icon: "lock.shield.fill", title: "登录方式", detail: "学校统一身份认证网页")
+                    ProfileRow(icon: "lock.shield.fill", title: "会话长效保活", detail: "钥匙串持久化 Cookie + CAS 自动续签")
                     Divider().padding(.leading, 56)
-                    ProfileRow(icon: "calendar", title: "教务数据", detail: store.isAuthenticated ? "课表与成绩已连接" : "尚未连接")
+                    ProfileRow(icon: "calendar", title: "教务数据", detail: store.isAuthenticated ? "课表、成绩明细与考试安排已连接" : "尚未连接")
+                    Divider().padding(.leading, 56)
+                    NavigationLink(destination: LmsView(lms: store.lms)) {
+                        ProfileRow(icon: "book.pages.fill", title: "思源学堂", detail: store.lms.isAuthenticated ? "待办 \(store.lms.todos.count) 项 · 课程 \(store.lms.courses.count) 门" : "点击同步作业 DDL 与课程", showsChevron: true)
+                    }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: LibraryView(library: store.library)) {
                         ProfileRow(icon: "chair.lounge.fill", title: "图书馆选座", detail: "支持兴庆 / 雁塔 / 创新港预约、换座与签到", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
-                    ProfileRow(icon: "creditcard.fill", title: "校园卡", detail: store.isCardPortalConnected ? "官方网页已连接" : "通过学校官方网页访问")
+                    NavigationLink(destination: WebVPNToolView()) {
+                        ProfileRow(icon: "network.badge.shield.half.filled", title: "WebVPN 工具", detail: "校外转换并打开校内网址", showsChevron: true)
+                    }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "开源校园工具箱", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.0 · 开源校园工具箱", showsChevron: true)
                     }
-                }.campusCard()
-                if let message = store.statusMessage { InlineMessage(text: message, icon: "exclamationmark.triangle.fill") }
-            }.padding(20)
+                }
+                .campusCard()
+
+                if let message = store.statusMessage {
+                    InlineMessage(text: message, icon: "exclamationmark.triangle.fill")
+                }
+            }
+            .padding(20)
         }
         .background(Color.campusCanvas.ignoresSafeArea())
-        .navigationTitle("我的").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("我的")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 struct PendingFeaturesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Image(systemName: "wrench.and.screwdriver.fill").font(.system(size: 34)).foregroundStyle(Color.campusBlue)
-            Text("其他服务正在接入").font(.title2.bold()).foregroundStyle(Color.campusInk)
-            Text("课表、成绩、图书馆选座和校园卡已连接学校真实接口。空闲教室和通知暂未接入可验证的安全数据源，因此当前不显示模拟信息。")
-                .font(.subheadline).foregroundStyle(Color.campusMuted).fixedSize(horizontal: false, vertical: true)
-            Text("社区功能按需求暂不实现。")
-                .font(.caption).foregroundStyle(Color.campusMuted)
+            Image(systemName: "checkmark.shield.fill")
+                .font(.system(size: 34))
+                .foregroundStyle(Color.campusBlue)
+            Text("功能接入说明")
+                .font(.title2.bold())
+                .foregroundStyle(Color.campusInk)
+            Text("当前已完整接入：统一身份认证长效保活、教务课表（含全周次浏览与冬夏作息）、成绩单（含平时/期末分项与百分制加权均分）、考试安排与倒计时、图书馆座位预约、空闲教室（CDN 全天快照 + 教务直连）、思源学堂（待交作业 DDL、课程活动、批改记录与公告）、官方校历与节假日、校园卡及 WebVPN 链接工具。")
+                .font(.subheadline)
+                .foregroundStyle(Color.campusMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("学院/书院官网通知站点启用了动态挑战校验机制，为遵循安全合规原则暂不自动抓取；社区模块按项目规划不实现。")
+                .font(.caption)
+                .foregroundStyle(Color.campusMuted)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(22).campusCard()
-        .padding(20).background(Color.campusCanvas.ignoresSafeArea())
-        .navigationTitle("功能状态").navigationBarTitleDisplayMode(.inline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(22)
+        .campusCard()
+        .padding(20)
+        .background(Color.campusCanvas.ignoresSafeArea())
+        .navigationTitle("功能状态")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -345,29 +639,66 @@ struct AboutView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(spacing: 12) {
-                    Image(systemName: "mountain.2.fill").font(.system(size: 38)).foregroundStyle(.white).frame(width: 82, height: 82).background(Color.campusBlue.gradient, in: RoundedRectangle(cornerRadius: 25))
-                    Text("岱宗盒子 iOS").font(.title2.bold()).foregroundStyle(Color.campusInk)
-                    Text("西安交通大学校园工具箱 · iOS 版").font(.caption).foregroundStyle(Color.campusMuted)
-                    Text("0.2.0 · 实际接口版").font(.caption2.weight(.medium)).foregroundStyle(Color.campusBlue).padding(.horizontal, 10).padding(.vertical, 6).background(Color.campusBlue.opacity(0.08), in: Capsule())
-                }.frame(maxWidth: .infinity).padding(.vertical, 26).campusCard()
+                    Image(systemName: "mountain.2.fill")
+                        .font(.system(size: 38))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 82, height: 82)
+                        .background(Color.campusBlue.gradient, in: RoundedRectangle(cornerRadius: 25))
+                    Text("岱宗盒子 iOS")
+                        .font(.title2.bold())
+                        .foregroundStyle(Color.campusInk)
+                    Text("西安交通大学校园工具箱 · iOS 原生版")
+                        .font(.caption)
+                        .foregroundStyle(Color.campusMuted)
+                    Text("0.3.0 · 全功能实用版")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.campusBlue)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.campusBlue.opacity(0.08), in: Capsule())
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 26)
+                .campusCard()
+
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("已实现").font(.headline).foregroundStyle(Color.campusInk)
-                    Text("学校统一身份认证、教务课表、成绩与加权绩点、图书馆座位预约（三校区平面图、热力推荐、扫码选座、换座与签到/暂离/取消）。校园卡通过内置网页打开学校官方服务；空闲教室和通知暂未接入安全数据源。")
-                        .font(.subheadline).foregroundStyle(Color.campusMuted).fixedSize(horizontal: false, vertical: true)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(18).campusCard()
-                Text("此应用为非官方客户端。账号认证由学校网页处理，数据请求直接发送至学校服务。")
-                    .font(.caption).foregroundStyle(Color.campusMuted).padding(.horizontal, 4)
+                    Text("已实现功能")
+                        .font(.headline)
+                        .foregroundStyle(Color.campusInk)
+                    Text("统一身份认证长效保活与自动续签、教务课表（周次切换与作息时间）、成绩与 GPA（学期筛选、平时/期末占比与百分制均分）、考试安排与倒计时、图书馆三校区平面图选座与扫码签到、空闲教室双源查询、思源学堂作业 DDL 与公告、官方校历节假日、校园卡及 WebVPN 链接转换。")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.campusMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(18)
+                .campusCard()
+
+                Text("此应用为非官方客户端。账号认证由学校网页处理，数据请求直接发送至学校服务，不经过第三方中转保存密码。")
+                    .font(.caption)
+                    .foregroundStyle(Color.campusMuted)
+                    .padding(.horizontal, 4)
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Copyright © 2026 XJTU Toolbox iOS contributors")
-                        .font(.caption2).foregroundStyle(Color.campusMuted)
+                        .font(.caption2)
+                        .foregroundStyle(Color.campusMuted)
                     Text("本软件按 GNU GPL v3 条款发布，可依该许可复制和修改；软件不提供任何担保。")
-                        .font(.caption2).foregroundStyle(Color.campusMuted).fixedSize(horizontal: false, vertical: true)
+                        .font(.caption2)
+                        .foregroundStyle(Color.campusMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                     Link("查看 GPL-3.0 许可证", destination: URL(string: "https://github.com/leowuyunwei/xjtu-toolbox-ios/blob/main/LICENSE")!)
                         .font(.caption.weight(.medium))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(16).campusCard()
-            }.padding(20)
-        }.background(Color.campusCanvas.ignoresSafeArea()).navigationTitle("关于").navigationBarTitleDisplayMode(.inline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .campusCard()
+            }
+            .padding(20)
+        }
+        .background(Color.campusCanvas.ignoresSafeArea())
+        .navigationTitle("关于")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -390,11 +721,23 @@ struct SummaryTile: View {
     let color: Color
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            HStack { Image(systemName: icon).foregroundStyle(color).padding(9).background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12)); Spacer(); Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(Color.campusMuted) }
+            HStack {
+                Image(systemName: icon)
+                    .foregroundStyle(color)
+                    .padding(9)
+                    .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.caption)
+                    .foregroundStyle(Color.campusMuted)
+            }
             Text(title).font(.caption).foregroundStyle(Color.campusMuted)
             Text(value).font(.title2.bold().monospacedDigit()).foregroundStyle(Color.campusInk)
-            Text(caption).font(.caption2).foregroundStyle(Color.campusMuted)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(16).campusCard()
+            Text(caption).font(.caption2).foregroundStyle(Color.campusMuted).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .campusCard()
     }
 }
 
@@ -407,15 +750,22 @@ struct HomeServiceLink<Destination: View>: View {
     var body: some View {
         NavigationLink(destination: destination) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(color)
-                    .frame(width: 42, height: 42).background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 13))
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 42, height: 42)
+                    .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 5) {
                     Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.campusInk)
                     Text(subtitle).font(.caption2).foregroundStyle(Color.campusMuted).lineLimit(1)
                 }
                 Spacer(minLength: 0)
-            }.frame(maxWidth: .infinity, minHeight: 68, alignment: .leading).padding(14).campusCard()
-        }.buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+            .padding(14)
+            .campusCard()
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -426,14 +776,22 @@ struct ProfileRow: View {
     var showsChevron = false
     var body: some View {
         HStack(spacing: 13) {
-            Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.campusBlue).frame(width: 30)
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.campusBlue)
+                .frame(width: 30)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.campusInk)
                 Text(detail).font(.caption).foregroundStyle(Color.campusMuted)
             }
             Spacer()
-            if showsChevron { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Color.campusMuted.opacity(0.65)) }
-        }.padding(16)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.campusMuted.opacity(0.65))
+            }
+        }
+        .padding(16)
     }
 }
 
@@ -444,13 +802,24 @@ struct LoginPrompt: View {
     @EnvironmentObject private var store: CampusStore
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: "person.badge.key.fill").font(.headline).foregroundStyle(Color.campusInk)
-            Text(detail).font(.subheadline).foregroundStyle(Color.campusMuted)
+            Label(title, systemImage: "person.badge.key.fill")
+                .font(.headline)
+                .foregroundStyle(Color.campusInk)
+            Text(detail)
+                .font(.subheadline)
+                .foregroundStyle(Color.campusMuted)
             Button { store.loginRequest = target } label: {
-                Text("打开学校登录页").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 16).padding(.vertical, 10).background(Color.campusBlue, in: Capsule())
+                Text("打开学校登录页")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.campusBlue, in: Capsule())
             }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(18).campusCard()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .campusCard()
     }
 }
 
@@ -461,8 +830,10 @@ struct InlineMessage: View {
         HStack(alignment: .top, spacing: 9) {
             Image(systemName: icon).foregroundStyle(Color.campusOrange)
             Text(text).font(.caption).foregroundStyle(Color.campusMuted).fixedSize(horizontal: false, vertical: true)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(13)
-            .background(Color.campusOrange.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(13)
+        .background(Color.campusOrange.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -475,7 +846,10 @@ struct EmptyState: View {
             Image(systemName: icon).font(.system(size: 28)).foregroundStyle(Color.campusBlue.opacity(0.75))
             Text(title).font(.headline).foregroundStyle(Color.campusInk)
             Text(detail).font(.caption).foregroundStyle(Color.campusMuted).multilineTextAlignment(.center)
-        }.frame(maxWidth: .infinity).padding(.vertical, 32).campusCard()
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
+        .campusCard()
     }
 }
 
@@ -485,9 +859,8 @@ extension Int {
 
 extension View {
     func campusCard() -> some View {
-        self.background(.white, in: RoundedRectangle(cornerRadius: 20))
+        self.background(Color.white, in: RoundedRectangle(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.black.opacity(0.025), lineWidth: 1))
             .shadow(color: Color.black.opacity(0.035), radius: 12, y: 4)
     }
 }
-
