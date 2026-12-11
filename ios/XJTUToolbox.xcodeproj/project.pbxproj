@@ -18,6 +18,7 @@
 		A1000000000000000000000A /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000C /* LibraryView.swift */; };
 		A1000000000000000000000B /* CampusServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000D /* CampusServices.swift */; };
 		A1000000000000000000000C /* PracticalToolsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* PracticalToolsViews.swift */; };
+		A1000000000000000000000D /* AgendaView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000F /* AgendaView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -35,6 +36,7 @@
 		A2000000000000000000000C /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		A2000000000000000000000D /* CampusServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CampusServices.swift; sourceTree = "<group>"; };
 		A2000000000000000000000E /* PracticalToolsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticalToolsViews.swift; sourceTree = "<group>"; };
+		A2000000000000000000000F /* AgendaView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgendaView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -43,7 +45,7 @@
 
 /* Begin PBXGroup section */
 		A40000000000000000000001 = {isa = PBXGroup; children = (A40000000000000000000002 /* XJTUToolbox */, A40000000000000000000003 /* Products */, ); sourceTree = "<group>"; };
-		A40000000000000000000002 /* XJTUToolbox */ = {isa = PBXGroup; path = XJTUToolbox; sourceTree = "<group>"; children = (A20000000000000000000001 /* XJTUToolboxApp.swift */, A20000000000000000000002 /* Models.swift */, A20000000000000000000003 /* ContentView.swift */, A20000000000000000000004 /* FeatureViews.swift */, A20000000000000000000007 /* CampusAPI.swift */, A20000000000000000000008 /* LoginWebView.swift */, A2000000000000000000000A /* LibraryModels.swift */, A2000000000000000000000B /* LibraryAPI.swift */, A2000000000000000000000C /* LibraryView.swift */, A2000000000000000000000D /* CampusServices.swift */, A2000000000000000000000E /* PracticalToolsViews.swift */, A20000000000000000000005 /* Info.plist */, ); };
+		A40000000000000000000002 /* XJTUToolbox */ = {isa = PBXGroup; path = XJTUToolbox; sourceTree = "<group>"; children = (A20000000000000000000001 /* XJTUToolboxApp.swift */, A20000000000000000000002 /* Models.swift */, A20000000000000000000003 /* ContentView.swift */, A20000000000000000000004 /* FeatureViews.swift */, A20000000000000000000007 /* CampusAPI.swift */, A20000000000000000000008 /* LoginWebView.swift */, A2000000000000000000000A /* LibraryModels.swift */, A2000000000000000000000B /* LibraryAPI.swift */, A2000000000000000000000C /* LibraryView.swift */, A2000000000000000000000D /* CampusServices.swift */, A2000000000000000000000E /* PracticalToolsViews.swift */, A2000000000000000000000F /* AgendaView.swift */, A20000000000000000000005 /* Info.plist */, ); };
 		A40000000000000000000003 /* Products */ = {isa = PBXGroup; children = (A20000000000000000000006 /* XJTUToolbox.app */, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -60,14 +62,14 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		A30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001 /* XJTUToolboxApp.swift in Sources */, A10000000000000000000002 /* Models.swift in Sources */, A10000000000000000000003 /* ContentView.swift in Sources */, A10000000000000000000004 /* FeatureViews.swift in Sources */, A10000000000000000000005 /* CampusAPI.swift in Sources */, A10000000000000000000006 /* LoginWebView.swift in Sources */, A10000000000000000000008 /* LibraryModels.swift in Sources */, A10000000000000000000009 /* LibraryAPI.swift in Sources */, A1000000000000000000000A /* LibraryView.swift in Sources */, A1000000000000000000000B /* CampusServices.swift in Sources */, A1000000000000000000000C /* PracticalToolsViews.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		A30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001 /* XJTUToolboxApp.swift in Sources */, A10000000000000000000002 /* Models.swift in Sources */, A10000000000000000000003 /* ContentView.swift in Sources */, A10000000000000000000004 /* FeatureViews.swift in Sources */, A10000000000000000000005 /* CampusAPI.swift in Sources */, A10000000000000000000006 /* LoginWebView.swift in Sources */, A10000000000000000000008 /* LibraryModels.swift in Sources */, A10000000000000000000009 /* LibraryAPI.swift in Sources */, A1000000000000000000000A /* LibraryView.swift in Sources */, A1000000000000000000000B /* CampusServices.swift in Sources */, A1000000000000000000000C /* PracticalToolsViews.swift in Sources */, A1000000000000000000000D /* AgendaView.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
 		A80000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Debug; };
 		A80000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; }; name = Release; };
-		A80000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 4; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = XJTUToolbox/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; MARKETING_VERSION = 0.3.1; PRODUCT_BUNDLE_IDENTIFIER = cn.xjtu.toolbox.ios; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
-		A8000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 4; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = XJTUToolbox/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; MARKETING_VERSION = 0.3.1; PRODUCT_BUNDLE_IDENTIFIER = cn.xjtu.toolbox.ios; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+		A80000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 5; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = XJTUToolbox/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; MARKETING_VERSION = 0.3.2; PRODUCT_BUNDLE_IDENTIFIER = cn.xjtu.toolbox.ios; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+		A8000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 5; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = XJTUToolbox/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; MARKETING_VERSION = 0.3.2; PRODUCT_BUNDLE_IDENTIFIER = cn.xjtu.toolbox.ios; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */

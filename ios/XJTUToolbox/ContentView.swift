@@ -9,12 +9,20 @@ struct RootTabView: View {
         ZStack(alignment: .bottomTrailing) {
             TabView {
                 NavigationStack { HomeView() }
+                    .toolbarBackground(Color.campusTabBar, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("首页", systemImage: "square.grid.2x2.fill") }
                 NavigationStack { ScheduleView() }
+                    .toolbarBackground(Color.campusTabBar, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("课表", systemImage: "calendar") }
                 NavigationStack { ToolsView() }
+                    .toolbarBackground(Color.campusTabBar, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("工具", systemImage: "square.grid.3x3.fill") }
                 NavigationStack { ProfileView() }
+                    .toolbarBackground(Color.campusTabBar, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("我的", systemImage: "person.crop.circle") }
             }
             CampusAPIWebViewHost(webView: store.api.webView)
@@ -107,6 +115,8 @@ struct HomeView: View {
                     HomeUpcomingExamCard(upcoming: upcoming)
                 }
 
+                HomeAgendaQuickCard()
+
                 HomeUrgentLmsCard(lms: store.lms)
 
                 HomeLibraryActiveCard(library: store.library)
@@ -142,12 +152,12 @@ struct HomeView: View {
                 }
 
                 LazyVGrid(columns: columns, spacing: 12) {
+                    HomeServiceLink(title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, destination: AgendaView())
                     HomeServiceLink(title: "图书馆选座", subtitle: "平面图选座与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
                     HomeServiceLink(title: "思源学堂", subtitle: "作业 DDL 与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
                     HomeServiceLink(title: "空闲教室", subtitle: "全天课表快照与直查", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
                     HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
                     HomeServiceLink(title: "成绩与 GPA", subtitle: "平时/期末明细与均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
-                    HomeServiceLink(title: "我的课表", subtitle: "支持按周浏览全学期", icon: "calendar", color: Color.campusBlue, destination: ScheduleView())
                     HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
                     HomeServiceLink(title: "校园卡", subtitle: "余额与近期流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                 }
@@ -302,6 +312,66 @@ private struct HomeUpcomingExamCard: View {
     }
 }
 
+private struct HomeAgendaQuickCard: View {
+    @EnvironmentObject private var store: CampusStore
+    @State private var showAddEvent = false
+
+    var body: some View {
+        let todayItems = store.agendaItems(on: .now)
+        HStack(spacing: 12) {
+            NavigationLink(destination: AgendaView()) {
+                HStack(spacing: 12) {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.campusBlue)
+                        .frame(width: 40, height: 40)
+                        .background(Color.campusBlue.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(todayItems.isEmpty ? "今日日程：暂无安排" : "今日日程（共 \(todayItems.count) 项）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.campusInk)
+                            .lineLimit(1)
+                        if let first = todayItems.first {
+                            Text("\(first.timeRangeText) · \(first.title)")
+                                .font(.caption)
+                                .foregroundStyle(Color.campusMuted)
+                                .lineLimit(1)
+                        } else {
+                            Text("已自动汇总课程与考试，支持新建个人日程")
+                                .font(.caption)
+                                .foregroundStyle(Color.campusMuted)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                showAddEvent = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 30, height: 30)
+                    .background(Color.campusBlue, in: Circle())
+            }
+            .accessibilityLabel("新建日程")
+        }
+        .padding(15)
+        .campusCard()
+        .sheet(isPresented: $showAddEvent) {
+            CustomEventEditorSheet(
+                initialDate: .now,
+                existingEvent: nil,
+                onSave: { event in store.addCustomEvent(event) },
+                onDelete: nil
+            )
+        }
+    }
+}
+
 private struct HomeUrgentLmsCard: View {
     @ObservedObject var lms: LmsStore
 
@@ -341,6 +411,7 @@ struct ScheduleView: View {
     @EnvironmentObject private var store: CampusStore
     @State private var weekday = Calendar.current.component(.weekday, from: .now).mapToMondayFirst
     @State private var selectedWeek: Int?
+    @State private var showCreateEventSheet = false
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
     private var effectiveWeek: Int {
@@ -465,6 +536,29 @@ struct ScheduleView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("课表")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 12) {
+                    NavigationLink(destination: AgendaView()) {
+                        Label("日程", systemImage: "list.bullet.rectangle.portrait")
+                    }
+                    Button {
+                        showCreateEventSheet = true
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                    }
+                    .accessibilityLabel("新建日程")
+                }
+            }
+        }
+        .sheet(isPresented: $showCreateEventSheet) {
+            CustomEventEditorSheet(
+                initialDate: .now,
+                existingEvent: nil,
+                onSave: { event in store.addCustomEvent(event) },
+                onDelete: nil
+            )
+        }
     }
 }
 
@@ -513,6 +607,7 @@ struct ToolsView: View {
                     Text("校园工具箱").font(.largeTitle.bold()).foregroundStyle(Color.campusInk)
                 }
                 LazyVGrid(columns: columns, spacing: 13) {
+                    HomeServiceLink(title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, destination: AgendaView())
                     HomeServiceLink(title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
                     HomeServiceLink(title: "思源学堂", subtitle: "待交作业与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
                     HomeServiceLink(title: "空闲教室", subtitle: "全天快照与教务直查", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
@@ -589,7 +684,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.1 · 开源校园工具箱", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.2 · 开源校园工具箱", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -650,7 +745,7 @@ struct AboutView: View {
                     Text("西安交通大学校园工具箱 · iOS 原生版")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
-                    Text("0.3.1 · 全功能实用版")
+                    Text("0.3.2 · 全功能实用版")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.campusBlue)
                         .padding(.horizontal, 10)

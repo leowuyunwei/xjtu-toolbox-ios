@@ -250,6 +250,110 @@ enum ExamCountdown {
         case .ended: 4
         }
     }
+
+    static func startMinuteOfDay(for exam: Exam) -> Int? {
+        let pattern = #"(\d{1,2})[:：](\d{2})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: exam.examTime, range: NSRange(exam.examTime.startIndex..<exam.examTime.endIndex, in: exam.examTime)),
+              let hRange = Range(match.range(at: 1), in: exam.examTime),
+              let mRange = Range(match.range(at: 2), in: exam.examTime),
+              let h = Int(exam.examTime[hRange]),
+              let m = Int(exam.examTime[mRange]),
+              (0...23).contains(h), (0...59).contains(m) else {
+            return nil
+        }
+        return h * 60 + m
+    }
+}
+
+// MARK: - Unified Agenda & Custom Schedule Events
+
+enum CustomEventColor: String, Codable, CaseIterable, Identifiable {
+    case blue
+    case green
+    case orange
+    case purple
+    case pink
+    case teal
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .blue: "蓝"
+        case .green: "绿"
+        case .orange: "橙"
+        case .purple: "紫"
+        case .pink: "粉"
+        case .teal: "青"
+        }
+    }
+
+    var swiftUIColor: Color {
+        switch self {
+        case .blue: Color.campusBlue
+        case .green: Color.campusGreen
+        case .orange: Color.campusOrange
+        case .purple: Color.campusPurple
+        case .pink: Color.campusPink
+        case .teal: Color.campusTeal
+        }
+    }
+}
+
+struct CustomScheduleEvent: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var title: String
+    /// Campus date in `yyyy-MM-dd` format (Asia/Shanghai)
+    var dateString: String
+    var isAllDay: Bool = false
+    /// Minutes since midnight (0...1439)
+    var startMinute: Int = 9 * 60
+    /// Minutes since midnight (0...1439)
+    var endMinute: Int = 10 * 60
+    var location: String = ""
+    var notes: String = ""
+    var colorTag: CustomEventColor = .green
+
+    var timeRangeText: String {
+        if isAllDay { return "全天" }
+        let sh = max(0, min(23, startMinute / 60))
+        let sm = max(0, min(59, startMinute % 60))
+        let eh = max(0, min(23, endMinute / 60))
+        let em = max(0, min(59, endMinute % 60))
+        return String(format: "%02d:%02d-%02d:%02d", sh, sm, eh, em)
+    }
+}
+
+struct AgendaItem: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case course(Course)
+        case exam(Exam)
+        case custom(CustomScheduleEvent)
+    }
+
+    let id: String
+    let title: String
+    let subtitle: String
+    let location: String
+    let timeRangeText: String
+    let sortMinute: Int
+    let badgeLabel: String
+    let accentColor: Color
+    let kind: Kind
+}
+
+struct AgendaDayGroup: Identifiable, Equatable {
+    var id: String { dateString }
+    let date: Date
+    let dateString: String
+    let items: [AgendaItem]
+}
+
+struct AgendaDayIndicators: Equatable {
+    let hasCourse: Bool
+    let hasExam: Bool
+    let hasCustom: Bool
 }
 
 private struct CampusCachedSnapshot: Codable {
@@ -268,6 +372,7 @@ final class CampusStore: ObservableObject {
     @Published private(set) var courses: [Course] = []
     @Published private(set) var grades: [Grade] = []
     @Published private(set) var exams: [Exam] = []
+    @Published private(set) var customEvents: [CustomScheduleEvent] = []
     @Published private(set) var termCode: String?
     @Published private(set) var termStartDate: String?
     @Published private(set) var currentWeek: Int?
@@ -285,6 +390,7 @@ final class CampusStore: ObservableObject {
     private var lastKeepAliveAt: Date?
 
     private static let cacheKey = "campus.snapshot.v2"
+    private static let customEventsKey = "campus.customEvents.v1"
 
     let api = CampusAPI()
     let library = LibraryStore()
@@ -340,6 +446,7 @@ final class CampusStore: ObservableObject {
 
     init() {
         restoreCachedSnapshot()
+        restoreCustomEvents()
 
         library.onRequestLogin = { [weak self] in
             self?.loginRequest = .library
@@ -643,6 +750,230 @@ final class CampusStore: ObservableObject {
         return courses.filter { $0.weekday == weekday && $0.isActive(in: activeWeek) }
             .sorted { $0.start < $1.start }
     }
+
+    // MARK: - Custom Events & Unified Agenda Aggregation
+
+    private func restoreCustomEvents() {
+        guard let data = UserDefaults.standard.data(forKey: Self.customEventsKey),
+              let decoded = try? JSONDecoder().decode([CustomScheduleEvent].self, from: data) else {
+            return
+        }
+        customEvents = sortCustomEvents(decoded)
+    }
+
+    private func saveCustomEvents() {
+        if let data = try? JSONEncoder().encode(customEvents) {
+            UserDefaults.standard.set(data, forKey: Self.customEventsKey)
+        }
+    }
+
+    private func sortCustomEvents(_ list: [CustomScheduleEvent]) -> [CustomScheduleEvent] {
+        list.sorted { lhs, rhs in
+            if lhs.dateString != rhs.dateString { return lhs.dateString < rhs.dateString }
+            if lhs.isAllDay != rhs.isAllDay { return lhs.isAllDay }
+            if lhs.startMinute != rhs.startMinute { return lhs.startMinute < rhs.startMinute }
+            return lhs.title < rhs.title
+        }
+    }
+
+    func addCustomEvent(_ event: CustomScheduleEvent) {
+        var next = customEvents
+        next.append(event)
+        customEvents = sortCustomEvents(next)
+        saveCustomEvents()
+    }
+
+    func updateCustomEvent(_ event: CustomScheduleEvent) {
+        var next = customEvents
+        if let idx = next.firstIndex(where: { $0.id == event.id }) {
+            next[idx] = event
+        } else {
+            next.append(event)
+        }
+        customEvents = sortCustomEvents(next)
+        saveCustomEvents()
+    }
+
+    func deleteCustomEvent(id: String) {
+        customEvents.removeAll { $0.id == id }
+        saveCustomEvents()
+    }
+
+    static func campusDateString(from date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = ExamCountdown.campusCalendar
+        formatter.timeZone = ExamCountdown.campusCalendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    func teachingWeek(for date: Date) -> Int? {
+        let cal = ExamCountdown.campusCalendar
+        let targetDay = cal.startOfDay(for: date)
+
+        if let rawStart = termStartDate, let startDate = ExamCountdown.parseDate(rawStart) {
+            let startDay = cal.startOfDay(for: startDate)
+            let wd = cal.component(.weekday, from: startDay)
+            let daysSinceMonday = (wd + 5) % 7
+            guard let termMonday = cal.date(byAdding: .day, value: -daysSinceMonday, to: startDay) else { return nil }
+            let diffDays = cal.dateComponents([.day], from: termMonday, to: targetDay).day ?? 0
+            let week = Int(floor(Double(diffDays) / 7.0)) + 1
+            return (1...max(1, totalWeeks)).contains(week) ? week : nil
+        }
+
+        if let cw = currentWeek, cw > 0 {
+            let today = cal.startOfDay(for: .now)
+            let wdToday = cal.component(.weekday, from: today)
+            let todayMondayOffset = (wdToday + 5) % 7
+            guard let thisMonday = cal.date(byAdding: .day, value: -todayMondayOffset, to: today) else { return nil }
+            let diffDays = cal.dateComponents([.day], from: thisMonday, to: targetDay).day ?? 0
+            let weekDelta = Int(floor(Double(diffDays) / 7.0))
+            let week = cw + weekDelta
+            return (1...max(1, totalWeeks)).contains(week) ? week : nil
+        }
+
+        return nil
+    }
+
+    func agendaItems(on date: Date) -> [AgendaItem] {
+        let cal = ExamCountdown.campusCalendar
+        let dateKey = Self.campusDateString(from: date)
+        let weekday = (cal.component(.weekday, from: date) + 5) % 7 + 1
+        let summer = XjtuBellTime.isSummerTime(now: date)
+        var result: [AgendaItem] = []
+
+        // 1. Courses scheduled on this calendar date
+        if let wk = teachingWeek(for: date) {
+            let dayCourses = courses(on: weekday, week: wk)
+            for c in dayCourses {
+                let startMin = XjtuBellTime.slot(for: c.start, summer: summer)?.startMinuteOfDay ?? (c.start * 60)
+                let timeText = XjtuBellTime.timeRangeString(startSection: c.start, endSection: c.end, summer: summer)
+                let subParts = [
+                    "第 \(c.start)-\(c.end) 节",
+                    c.teacher.isEmpty ? nil : c.teacher,
+                    c.courseType.isEmpty ? nil : c.courseType
+                ].compactMap { $0 }
+                result.append(AgendaItem(
+                    id: "course-\(dateKey)-\(c.id)",
+                    title: c.name,
+                    subtitle: subParts.joined(separator: " · "),
+                    location: c.room,
+                    timeRangeText: timeText.isEmpty ? "第 \(c.start)-\(c.end) 节" : timeText,
+                    sortMinute: startMin,
+                    badgeLabel: "课程",
+                    accentColor: c.color,
+                    kind: .course(c)
+                ))
+            }
+        }
+
+        // 2. Exams on this calendar date
+        for exam in exams {
+            guard let examDate = ExamCountdown.parseDate(exam.examDate),
+                  Self.campusDateString(from: examDate) == dateKey else { continue }
+            let startMin = ExamCountdown.startMinuteOfDay(for: exam) ?? (8 * 60)
+            let seatText = exam.seatNumber.isEmpty ? nil : "座位 \(exam.seatNumber)"
+            let sub = [exam.examTime.isEmpty ? "考试时间待定" : exam.examTime, seatText].compactMap { $0 }.joined(separator: " · ")
+            result.append(AgendaItem(
+                id: "exam-\(dateKey)-\(exam.id)",
+                title: exam.courseName,
+                subtitle: sub,
+                location: exam.location,
+                timeRangeText: exam.examTime.isEmpty ? "考试" : exam.examTime,
+                sortMinute: startMin,
+                badgeLabel: "考试",
+                accentColor: Color.campusPink,
+                kind: .exam(exam)
+            ))
+        }
+
+        // 3. User-created custom schedule events on this calendar date
+        for ev in customEvents where ev.dateString == dateKey {
+            result.append(AgendaItem(
+                id: "custom-\(ev.id)",
+                title: ev.title,
+                subtitle: ev.notes,
+                location: ev.location,
+                timeRangeText: ev.timeRangeText,
+                sortMinute: ev.isAllDay ? -1 : ev.startMinute,
+                badgeLabel: "自建",
+                accentColor: ev.colorTag.swiftUIColor,
+                kind: .custom(ev)
+            ))
+        }
+
+        return result.sorted { lhs, rhs in
+            if lhs.sortMinute != rhs.sortMinute { return lhs.sortMinute < rhs.sortMinute }
+            return lhs.title < rhs.title
+        }
+    }
+
+    func agendaIndicators(on date: Date) -> AgendaDayIndicators {
+        let cal = ExamCountdown.campusCalendar
+        let dateKey = Self.campusDateString(from: date)
+        let weekday = (cal.component(.weekday, from: date) + 5) % 7 + 1
+
+        var hasCourse = false
+        if let wk = teachingWeek(for: date) {
+            hasCourse = !courses(on: weekday, week: wk).isEmpty
+        }
+        let hasExam = exams.contains { exam in
+            guard let d = ExamCountdown.parseDate(exam.examDate) else { return false }
+            return Self.campusDateString(from: d) == dateKey
+        }
+        let hasCustom = customEvents.contains { $0.dateString == dateKey }
+        return AgendaDayIndicators(hasCourse: hasCourse, hasExam: hasExam, hasCustom: hasCustom)
+    }
+
+    func upcomingAgendaGroups(daysAhead: Int = 14) -> [AgendaDayGroup] {
+        let cal = ExamCountdown.campusCalendar
+        let today = cal.startOfDay(for: .now)
+        var groups: [AgendaDayGroup] = []
+        var seenDates = Set<String>()
+
+        for offset in 0..<max(1, daysAhead) {
+            guard let day = cal.date(byAdding: .day, value: offset, to: today) else { continue }
+            let key = Self.campusDateString(from: day)
+            seenDates.insert(key)
+            let items = agendaItems(on: day)
+            if !items.isEmpty {
+                groups.append(AgendaDayGroup(date: day, dateString: key, items: items))
+            }
+        }
+
+        // Also include any future exams or custom events beyond the 14-day window
+        var extraDates: [Date] = []
+        for exam in exams {
+            if let d = ExamCountdown.parseDate(exam.examDate) {
+                let day = cal.startOfDay(for: d)
+                let key = Self.campusDateString(from: day)
+                if day >= today && !seenDates.contains(key) {
+                    seenDates.insert(key)
+                    extraDates.append(day)
+                }
+            }
+        }
+        for ev in customEvents {
+            if let d = ExamCountdown.parseDate(ev.dateString) {
+                let day = cal.startOfDay(for: d)
+                let key = Self.campusDateString(from: day)
+                if day >= today && !seenDates.contains(key) {
+                    seenDates.insert(key)
+                    extraDates.append(day)
+                }
+            }
+        }
+        for day in extraDates.sorted() {
+            let key = Self.campusDateString(from: day)
+            let items = agendaItems(on: day)
+            if !items.isEmpty {
+                groups.append(AgendaDayGroup(date: day, dateString: key, items: items))
+            }
+        }
+
+        return groups.sorted { $0.date < $1.date }
+    }
 }
 
 extension Color {
@@ -650,6 +981,7 @@ extension Color {
     static let campusInk = Color(red: 0.10, green: 0.15, blue: 0.25)
     static let campusMuted = Color(red: 0.46, green: 0.51, blue: 0.61)
     static let campusCanvas = Color(red: 0.96, green: 0.97, blue: 0.99)
+    static let campusTabBar = Color(red: 0.90, green: 0.92, blue: 0.96)
     static let campusOrange = Color(red: 0.97, green: 0.56, blue: 0.25)
     static let campusPurple = Color(red: 0.52, green: 0.40, blue: 0.88)
     static let campusGreen = Color(red: 0.20, green: 0.67, blue: 0.50)
