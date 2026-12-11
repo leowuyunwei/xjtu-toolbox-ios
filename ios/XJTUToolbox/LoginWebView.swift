@@ -115,6 +115,8 @@ private struct CampusAuthWebView: UIViewRepresentable {
         private var usingWebVPNForLibrary = false
         private var didRedirectWebVPNLanding = false
         private var didOpenLibraryAfterWebVPN = false
+        private var didBridgeWebVPNCas = false
+        private var didRedirectLmsCas = false
         private var probeTimeoutTask: Task<Void, Never>?
 
         private let jwxtURL = URL(string: "https://jwxt.xjtu.edu.cn/jwapp/sys/homeapp/index.do")!
@@ -161,7 +163,25 @@ private struct CampusAuthWebView: UIViewRepresentable {
             usingWebVPNForLibrary = true
             didRedirectWebVPNLanding = true
             didOpenLibraryAfterWebVPN = false
+            didBridgeWebVPNCas = false
             webView.load(URLRequest(url: WebVPNCodec.loginURL))
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            if parent.target == .library,
+               usingWebVPNForLibrary,
+               let url = navigationAction.request.url,
+               url.host?.lowercased() == "rg.lib.xjtu.edu.cn",
+               let vpnURL = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
+                decisionHandler(.cancel)
+                webView.load(URLRequest(url: vpnURL))
+                return
+            }
+            decisionHandler(.allow)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -200,12 +220,41 @@ private struct CampusAuthWebView: UIViewRepresentable {
                 }
 
             case .lms:
-                guard WebVPNCodec.isAtTargetSite(url.absoluteString, targetHost: "lms.xjtu.edu.cn"),
-                      !url.path.hasPrefix("/api/cas-login") else { return }
-                webView.evaluateJavaScript("Boolean(document.getElementById('loginForm'))") { [weak self, weak webView] result, _ in
+                guard WebVPNCodec.isAtTargetSite(url.absoluteString, targetHost: "lms.xjtu.edu.cn") else { return }
+                let lowerPath = url.path.lowercased()
+                if lowerPath.hasPrefix("/api/cas-login") { return }
+                if lowerPath.hasPrefix("/login") || lowerPath == "/" {
+                    if !didRedirectLmsCas {
+                        didRedirectLmsCas = true
+                        webView.load(URLRequest(url: lmsCasURL))
+                    }
+                    return
+                }
+                // Verify real authenticated LMS API access before closing the login sheet.
+                Task { @MainActor [weak self, weak webView] in
                     guard let self, let webView, !self.didComplete else { return }
-                    if (result as? Bool) == true { return }
-                    self.emitCompletion(from: webView, ticket: ticket)
+                    let ok = (try? await webView.callAsyncJavaScript(
+                        """
+                        try {
+                            const r = await fetch('/api/my-courses', {
+                                method: 'POST',
+                                headers: { 'Accept': 'application/json, text/plain, */*' },
+                                credentials: 'include',
+                                cache: 'no-store'
+                            });
+                            return r.status >= 200 && r.status < 300;
+                        } catch (e) {
+                            return false;
+                        }
+                        """,
+                        arguments: [:],
+                        in: nil,
+                        contentWorld: .page
+                    ) as? Bool) ?? false
+                    guard !self.didComplete else { return }
+                    if ok {
+                        self.emitCompletion(from: webView, ticket: ticket)
+                    }
                 }
 
             case .campusCard:
@@ -218,6 +267,15 @@ private struct CampusAuthWebView: UIViewRepresentable {
                 if WebVPNCodec.isLoginLanding(url), !didRedirectWebVPNLanding {
                     didRedirectWebVPNLanding = true
                     webView.load(URLRequest(url: WebVPNCodec.loginURL))
+                    return
+                }
+                if usingWebVPNForLibrary,
+                   let decoded = WebVPNCodec.fromVpnURL(url.absoluteString),
+                   let decodedURL = URL(string: decoded),
+                   decodedURL.host?.lowercased() == "login.xjtu.edu.cn",
+                   !didBridgeWebVPNCas {
+                    didBridgeWebVPNCas = true
+                    webView.load(URLRequest(url: decodedURL))
                     return
                 }
                 if usingWebVPNForLibrary,

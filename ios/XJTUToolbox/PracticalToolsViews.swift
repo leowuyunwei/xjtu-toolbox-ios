@@ -552,22 +552,47 @@ struct LmsView: View {
                 }
                 .pickerStyle(.segmented)
 
-                if !lms.isAuthenticated && lms.todos.isEmpty && lms.courses.isEmpty {
+                if lms.isLoading && lms.todos.isEmpty && lms.courses.isEmpty {
+                    ProgressView("正在同步思源学堂…").frame(maxWidth: .infinity).padding(24)
+                } else if !lms.isAuthenticated && lms.todos.isEmpty && lms.courses.isEmpty {
                     LoginPrompt(
                         title: "连接思源学堂",
                         detail: "使用统一身份认证同步未交作业截止时间、在线测试提醒、课程活动与课程公告。",
                         target: .lms
                     )
-                } else if lms.isLoading && lms.todos.isEmpty && lms.courses.isEmpty {
-                    ProgressView("正在同步思源学堂…").frame(maxWidth: .infinity).padding(24)
                 } else if tabIndex == 0 {
+                    if lms.isScanningDeadlines {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("正在扫描本学期课程作业与待办 DDL…")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.campusTeal)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(12)
+                        .background(Color.campusTeal.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                    }
                     todosSection
                 } else {
                     coursesSection
                 }
 
                 if let err = lms.errorMessage {
-                    InlineMessage(text: err, icon: "exclamationmark.triangle.fill")
+                    VStack(alignment: .leading, spacing: 10) {
+                        InlineMessage(text: err, icon: "exclamationmark.triangle.fill")
+                        if !lms.isAuthenticated {
+                            Button {
+                                store.loginRequest = .lms
+                            } label: {
+                                Text("打开思源学堂登录页")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Color.campusBlue, in: Capsule())
+                            }
+                        }
+                    }
                 }
             }
             .padding(20)
@@ -609,7 +634,7 @@ struct LmsView: View {
                         .background(Color.white, in: Capsule())
                 }
             }
-            Text(lms.todos.isEmpty ? "当前没有待交作业" : "共有 \(lms.todos.count) 项待完成任务")
+            Text(lms.isScanningDeadlines ? "正在汇总本学期待交任务…" : (lms.todos.isEmpty ? "当前没有待交作业" : "共有 \(lms.todos.count) 项待完成任务"))
                 .font(.title2.bold())
                 .foregroundStyle(Color.white)
             Text("实时同步 lms.xjtu.edu.cn 待办事项、作业评分记录与课程公告。")

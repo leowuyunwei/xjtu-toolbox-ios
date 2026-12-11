@@ -589,7 +589,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.0 · 开源校园工具箱", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.1 · 开源校园工具箱", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -650,7 +650,7 @@ struct AboutView: View {
                     Text("西安交通大学校园工具箱 · iOS 原生版")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
-                    Text("0.3.0 · 全功能实用版")
+                    Text("0.3.1 · 全功能实用版")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.campusBlue)
                         .padding(.horizontal, 10)

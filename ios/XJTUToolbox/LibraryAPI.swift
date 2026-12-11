@@ -180,8 +180,10 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     private var hasLoadedLibraryPage = false
     private var didRedirectWebVPNLogin = false
     private var didLoadSeatAfterWebVPN = false
+    private var didBridgeWebVPNCas = false
     private var didRetryEntry = false
     private var directProbeTimeoutTask: Task<Void, Never>?
+    private var overallTimeoutTask: Task<Void, Never>?
 
     private(set) var cachedAreaStats: [String: LibraryAreaStats] = [:]
     private var learnedAreaNames: [String: String] = [:]
@@ -216,6 +218,8 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         hasLoadedLibraryPage = false
         directProbeTimeoutTask?.cancel()
         directProbeTimeoutTask = nil
+        overallTimeoutTask?.cancel()
+        overallTimeoutTask = nil
         if isNavigating {
             webView.stopLoading()
             finishNavigation(.failure(CampusAPIError.loginRequired))
@@ -276,8 +280,20 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         hasLoadedLibraryPage = false
         didRedirectWebVPNLogin = false
         didLoadSeatAfterWebVPN = false
+        didBridgeWebVPNCas = false
         didRetryEntry = false
+        armOverallTimeout()
         loadCurrentTransportEntry()
+    }
+
+    private func armOverallTimeout() {
+        overallTimeoutTask?.cancel()
+        overallTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 28_000_000_000)
+            guard let self, !Task.isCancelled, self.isNavigating else { return }
+            self.webView.stopLoading()
+            self.finishNavigation(.failure(CampusAPIError.service("连接图书馆系统超时，请检查网络或切换接入模式后重试。")))
+        }
     }
 
     private func loadCurrentTransportEntry() {
@@ -307,9 +323,32 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         activeTransport = .webvpn
         didRedirectWebVPNLogin = false
         didLoadSeatAfterWebVPN = false
+        didBridgeWebVPNCas = false
         didRetryEntry = false
+        armOverallTimeout()
         let request = URLRequest(url: entryURL(for: .webvpn), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18.0)
         webView.load(request)
+    }
+
+    /// Intercepts direct CAS ticket callbacks to `rg.lib.xjtu.edu.cn` while in WebVPN mode and rewrites them
+    /// through WebVPN so the existing `login.xjtu.edu.cn` `TGC` cookie authenticates the library silently off-campus.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if isNavigating,
+           activeTransport == .webvpn,
+           let url = navigationAction.request.url,
+           url.host?.lowercased() == "rg.lib.xjtu.edu.cn" {
+            let proxied = WebVPNCodec.toVpnURL(url.absoluteString)
+            if let vpnURL = URL(string: proxied) {
+                decisionHandler(.cancel)
+                webView.load(URLRequest(url: vpnURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18.0))
+                return
+            }
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -323,39 +362,60 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         }
         let abs = url.absoluteString
 
-        // 1. WRDVPN bare /login landing -> jump to /login?cas_login=true so CAS SSO can auto-complete.
+        // 1. WRDVPN bare /login landing -> jump to /login?cas_login=true so CAS SSO can auto-complete via TGC.
         if activeTransport == .webvpn, WebVPNCodec.isLoginLanding(url) {
             if !didRedirectWebVPNLogin {
                 didRedirectWebVPNLogin = true
-                webView.load(URLRequest(url: WebVPNCodec.loginURL, timeoutInterval: 18.0))
+                webView.load(URLRequest(url: WebVPNCodec.loginURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18.0))
                 return
             }
             finishNavigation(.failure(CampusAPIError.loginRequired))
             return
         }
 
-        // 2. Redirected to CAS login page -> user needs to authenticate.
-        if abs.localizedCaseInsensitiveContains("login.xjtu.edu.cn/cas/login")
-            || url.host?.lowercased() == "login.xjtu.edu.cn"
-            || (WebVPNCodec.fromVpnURL(abs)?.localizedCaseInsensitiveContains("login.xjtu.edu.cn") == true) {
+        // 2. WebVPN-proxied CAS login page: WebKit will not send `login.xjtu.edu.cn` TGC cookie to `webvpn.xjtu.edu.cn`.
+        // Bridge once to direct `login.xjtu.edu.cn` so existing TGC issues a ticket, then `decidePolicyFor` rewrites
+        // the `rg.lib.xjtu.edu.cn?ticket=...` callback back through WebVPN seamlessly!
+        if activeTransport == .webvpn,
+           let decoded = WebVPNCodec.fromVpnURL(abs),
+           let decodedURL = URL(string: decoded),
+           decodedURL.host?.lowercased() == "login.xjtu.edu.cn" {
+            if !didBridgeWebVPNCas {
+                didBridgeWebVPNCas = true
+                webView.load(URLRequest(url: decodedURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18.0))
+                return
+            }
             finishNavigation(.failure(CampusAPIError.loginRequired))
             return
         }
 
-        // 3. WebVPN gateway finished SSO and landed on gateway portal -> now open the library seat page.
+        // 3. Direct CAS login page -> check whether it's actually showing #loginForm (TGC expired) vs mid-redirect.
+        if abs.localizedCaseInsensitiveContains("login.xjtu.edu.cn/cas/login")
+            || url.host?.lowercased() == "login.xjtu.edu.cn" {
+            Task { @MainActor in
+                let hasLoginForm = (try? await webView.evaluateJavaScript("Boolean(document.getElementById('loginForm'))") as? Bool) ?? true
+                guard self.isNavigating else { return }
+                if hasLoginForm {
+                    self.finishNavigation(.failure(CampusAPIError.loginRequired))
+                }
+            }
+            return
+        }
+
+        // 4. WebVPN gateway finished SSO and landed on gateway portal -> now open the library seat page.
         if activeTransport == .webvpn,
            url.host?.lowercased() == WebVPNCodec.institution,
            !WebVPNCodec.isAtTargetSite(abs, targetHost: "rg.lib.xjtu.edu.cn") {
             if !didLoadSeatAfterWebVPN {
                 didLoadSeatAfterWebVPN = true
-                webView.load(URLRequest(url: entryURL(for: .webvpn), timeoutInterval: 18.0))
+                webView.load(URLRequest(url: entryURL(for: .webvpn), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18.0))
                 return
             }
             finishNavigation(.failure(CampusAPIError.loginRequired))
             return
         }
 
-        // 4. Reached target site! Verify page isn't an inline CAS login form or WebVPN access denied page.
+        // 5. Reached target site! Verify page isn't an inline CAS login form or WebVPN access denied page.
         if WebVPNCodec.isAtTargetSite(abs, targetHost: "rg.lib.xjtu.edu.cn") {
             Task { @MainActor in
                 let snippet = (try? await webView.evaluateJavaScript(
@@ -414,6 +474,8 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         isNavigating = false
         directProbeTimeoutTask?.cancel()
         directProbeTimeoutTask = nil
+        overallTimeoutTask?.cancel()
+        overallTimeoutTask = nil
         let waiters = pageWaiters
         pageWaiters.removeAll()
         for waiter in waiters {

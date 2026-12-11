@@ -658,6 +658,40 @@ struct LmsCourseItem: Identifiable, Codable, Equatable, Hashable {
     let instructorNames: String
     let credit: String
     let startDate: String?
+    var semesterCode: String? = nil
+    var academicYearCode: String? = nil
+
+    /// Mirrors Android `lmsTermOrder` (`2026-1` -> `202601`, larger = newer).
+    var termSortOrder: Int? {
+        if let sc = semesterCode?.trimmingCharacters(in: .whitespacesAndNewlines), !sc.isEmpty {
+            let parts = sc.split(separator: "-")
+            if let year = parts.first.flatMap({ Int($0) }) {
+                let term = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+                return year * 100 + term
+            }
+        }
+        if let ay = academicYearCode?.trimmingCharacters(in: .whitespacesAndNewlines), !ay.isEmpty {
+            let parts = ay.split(separator: "-")
+            if let year = parts.first.flatMap({ Int($0) }) {
+                let term = semesterCode.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+                return year * 100 + term
+            }
+        }
+        if let sd = startDate?.trimmingCharacters(in: .whitespacesAndNewlines), sd.count >= 7 {
+            let parts = sd.split(separator: "-")
+            if parts.count >= 2, let y = Int(parts[0]), let m = Int(parts[1]) {
+                return y * 100 + (m >= 8 ? 1 : 0)
+            }
+        }
+        return nil
+    }
+
+    static func newestTermCourses(_ courses: [LmsCourseItem]) -> [LmsCourseItem] {
+        let maxOrder = courses.compactMap(\.termSortOrder).max()
+        guard let maxOrder else { return Array(courses.prefix(15)) }
+        let matched = courses.filter { $0.termSortOrder == maxOrder }
+        return matched.isEmpty ? Array(courses.prefix(15)) : matched
+    }
 }
 
 struct LmsUploadItem: Identifiable, Codable, Equatable {
@@ -814,11 +848,13 @@ enum LmsTimeFormatter {
 final class LmsAPI: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     private let baseURL = URL(string: "https://lms.xjtu.edu.cn")!
+    private let userIndexURL = URL(string: "https://lms.xjtu.edu.cn/user/index")!
     private let casEntryURL = URL(string: "https://lms.xjtu.edu.cn/api/cas-login")!
 
     private var pageWaiters: [CheckedContinuation<Void, Error>] = []
     private var isNavigating = false
     private var hasLoadedLmsPage = false
+    private var didFallbackToCasEntry = false
     private var navigationTimeoutTask: Task<Void, Never>?
     private var cachedUserId: Int?
 
@@ -843,13 +879,14 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
             guard !isNavigating else { return }
             isNavigating = true
             hasLoadedLmsPage = false
-            startCasEntryLoad()
+            didFallbackToCasEntry = forceReload
+            startNavigationLoad(url: forceReload ? casEntryURL : userIndexURL)
         }
     }
 
-    private func startCasEntryLoad() {
+    private func startNavigationLoad(url: URL) {
         navigationTimeoutTask?.cancel()
-        webView.load(URLRequest(url: casEntryURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+        webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
         navigationTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 22_000_000_000)
             guard let self, !Task.isCancelled, self.isNavigating else { return }
@@ -873,9 +910,54 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
             return
         }
 
-        if url.host == baseURL.host, !url.path.hasPrefix("/api/cas-login") {
-            hasLoadedLmsPage = true
-            finishNavigation(.success(()))
+        if url.host == baseURL.host {
+            let lowerPath = url.path.lowercased()
+            if lowerPath.hasPrefix("/api/cas-login") {
+                return
+            }
+            if lowerPath.hasPrefix("/login") || lowerPath == "/" {
+                if !didFallbackToCasEntry {
+                    didFallbackToCasEntry = true
+                    startNavigationLoad(url: casEntryURL)
+                } else {
+                    hasLoadedLmsPage = false
+                    finishNavigation(.failure(CampusAPIError.loginRequired))
+                }
+                return
+            }
+
+            // Probe actual LMS API authentication inside the loaded page before declaring session ready.
+            Task { @MainActor in
+                let apiStatus = (try? await webView.callAsyncJavaScript(
+                    """
+                    try {
+                        const r = await fetch('/api/my-courses', {
+                            method: 'POST',
+                            headers: { 'Accept': 'application/json, text/plain, */*' },
+                            credentials: 'include',
+                            cache: 'no-store'
+                        });
+                        return r.status;
+                    } catch (e) {
+                        return 0;
+                    }
+                    """,
+                    arguments: [:],
+                    in: nil,
+                    contentWorld: .page
+                ) as? NSNumber)?.intValue ?? 0
+                guard self.isNavigating else { return }
+                if (200..<300).contains(apiStatus) {
+                    self.hasLoadedLmsPage = true
+                    self.finishNavigation(.success(()))
+                } else if !self.didFallbackToCasEntry {
+                    self.didFallbackToCasEntry = true
+                    self.startNavigationLoad(url: self.casEntryURL)
+                } else {
+                    self.hasLoadedLmsPage = false
+                    self.finishNavigation(.failure(CampusAPIError.loginRequired))
+                }
+            }
         }
     }
 
@@ -904,10 +986,13 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
 
     func fetchTodos() async throws -> [LmsTodoItem] {
         let data = try await sendJSON(path: "/api/todos?no-intercept=true", method: "GET")
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = root["todo_list"] as? [[String: Any]] else {
-            throw CampusAPIError.invalidResponse("思源学堂待办响应格式异常。")
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
         }
+        let list: [[String: Any]] = (root["todo_list"] as? [[String: Any]])
+            ?? ((root["data"] as? [String: Any])?["todo_list"] as? [[String: Any]])
+            ?? (root["todos"] as? [[String: Any]])
+            ?? []
         return list.compactMap { row in
             let title = strVal(row["title"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !title.isEmpty else { return nil }
@@ -924,6 +1009,12 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
             let rd = rhs.deadlineDate ?? .distantFuture
             return ld < rd
         }
+    }
+
+    func fetchUserSubmitCount(activityId: Int) async throws -> Int {
+        let data = try await sendJSON(path: "/api/activities/\(activityId)", method: "GET")
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return 0 }
+        return intVal(obj["user_submit_count"]) ?? 0
     }
 
     func fetchCourses() async throws -> [LmsCourseItem] {
@@ -944,7 +1035,7 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
             let sem = obj["semester"] as? [String: Any]
             let dept = obj["department"] as? [String: Any]
             let ayName = strVal(ay?["name"]) ?? strVal(ay?["code"]) ?? ""
-            let semReal = strVal(sem?["real_name"]) ?? strVal(sem?["name"]) ?? ""
+            let semReal = strVal(sem?["real_name"]) ?? strVal(sem?["name"]) ?? strVal(sem?["code"]) ?? ""
             let semCombined = [ayName, semReal].filter { !$0.isEmpty }.joined(separator: " ")
 
             return LmsCourseItem(
@@ -955,7 +1046,9 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
                 departmentName: strVal(dept?["name"]) ?? "",
                 instructorNames: instructors.isEmpty ? "任课教师" : instructors,
                 credit: strVal(obj["credit"]) ?? "",
-                startDate: strVal(obj["start_date"])
+                startDate: strVal(obj["start_date"]),
+                semesterCode: strVal(sem?["code"]),
+                academicYearCode: strVal(ay?["code"])
             )
         }
     }
@@ -1157,7 +1250,6 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
         let result = try await webView.callAsyncJavaScript(
             """
             const headers = { 'Accept': 'application/json, text/plain, */*' };
-            if (method === 'POST') headers['Content-Type'] = 'application/json';
             const opts = {
                 method,
                 headers,
@@ -1165,7 +1257,6 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
                 cache: 'no-store',
                 referrer: 'https://lms.xjtu.edu.cn/user/courses'
             };
-            if (method === 'POST') opts.body = '';
             try {
                 const resp = await fetch(url, opts);
                 return { status: resp.status, url: resp.url, body: await resp.text(), error: '' };
@@ -1183,8 +1274,11 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
               let body = dict["body"] as? String else {
             throw CampusAPIError.invalidResponse("思源学堂没有返回有效响应。")
         }
+        if status == 403, body.contains("没有权限") {
+            throw CampusAPIError.service("该思源学堂内容暂无访问权限。")
+        }
         if finalURL.contains("login.xjtu.edu.cn") || status == 401 || status == 403 {
-            throw CampusAPIError.authenticationFailure("思源学堂会话需要重新认证。")
+            throw CampusAPIError.authenticationFailure("思源学堂会话需要重新认证（HTTP \(status)）。")
         }
         if status == 0 {
             throw CampusAPIError.service("思源学堂无法读取接口响应。")
@@ -1205,6 +1299,7 @@ final class LmsStore: ObservableObject {
     @Published private(set) var courses: [LmsCourseItem] = []
     @Published private(set) var isAuthenticated = false
     @Published private(set) var isLoading = false
+    @Published private(set) var isScanningDeadlines = false
     @Published var errorMessage: String?
 
     let api = LmsAPI()
@@ -1235,10 +1330,13 @@ final class LmsStore: ObservableObject {
     }
 
     func refreshTodosSilently() async {
+        guard !isLoading else { return }
         do {
-            let fetched = try await api.fetchTodos()
-            todos = fetched
+            let fetchedCourses = try await api.fetchCourses()
+            courses = fetchedCourses
             isAuthenticated = true
+            let merged = await collectMergedPendingDDLs(courses: fetchedCourses)
+            todos = merged
             saveCache()
             await onPersistCookies?()
         } catch {
@@ -1249,7 +1347,7 @@ final class LmsStore: ObservableObject {
     func keepAliveIfConnected() async {
         guard isAuthenticated else { return }
         do {
-            _ = try await api.fetchTodos()
+            _ = try await api.fetchCourses()
             await onPersistCookies?()
         } catch {
             // Ignore transient failure during background heartbeat
@@ -1260,14 +1358,23 @@ final class LmsStore: ObservableObject {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            isScanningDeadlines = false
+        }
 
         do {
-            let fetchedTodos = try await api.fetchTodos()
+            // 1. Courses endpoint is the authoritative LMS authentication probe.
             let fetchedCourses = try await api.fetchCourses()
-            todos = fetchedTodos
             courses = fetchedCourses
             isAuthenticated = true
+            saveCache()
+            await onPersistCookies?()
+
+            // 2. Collect pending DDLs from BOTH `/api/todos` (exams/tests/todos) and newest-term course homeworks!
+            isScanningDeadlines = true
+            let merged = await collectMergedPendingDDLs(courses: fetchedCourses)
+            todos = merged
             saveCache()
             await onPersistCookies?()
         } catch let error as CampusAPIError {
@@ -1280,6 +1387,58 @@ final class LmsStore: ObservableObject {
             }
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Mirrors Android `LmsDueCollector`: merges server `/api/todos` (which includes online exams/tests)
+    /// with unsubmitted homework deadlines scanned from the newest semester's courses.
+    private func collectMergedPendingDDLs(courses: [LmsCourseItem]) async -> [LmsTodoItem] {
+        var byKey: [String: LmsTodoItem] = [:]
+        let now = Date()
+        let recentPastCutoff = now.addingTimeInterval(-24 * 3600)
+
+        // Source A: `/api/todos?no-intercept=true` (non-fatal if empty or temporarily unavailable)
+        if let serverTodos = try? await api.fetchTodos() {
+            for item in serverTodos {
+                let key = "\(item.courseId)-\(item.activityId)"
+                byKey[key] = item
+            }
+        }
+
+        // Source B: Scan newest semester's courses for open homework/exam deadlines not yet submitted
+        let targetCourses = LmsCourseItem.newestTermCourses(courses)
+        for course in targetCourses {
+            guard let acts = try? await api.fetchCourseActivities(courseId: course.id) else { continue }
+            for act in acts {
+                guard !act.isClosed, act.type == "homework" || act.type == "exam" else { continue }
+                guard let rawDue = act.effectiveDueString,
+                      let dueDate = LmsTimeFormatter.parseInstant(rawDue),
+                      dueDate > recentPastCutoff else { continue }
+
+                let key = "\(course.id)-\(act.id)"
+                if byKey[key] != nil { continue }
+
+                if act.type == "homework" {
+                    // Check real submission count so submitted homeworks are excluded from pending DDLs
+                    let submitCount = (try? await api.fetchUserSubmitCount(activityId: act.id)) ?? 0
+                    if submitCount > 0 { continue }
+                }
+
+                byKey[key] = LmsTodoItem(
+                    activityId: act.id,
+                    courseId: course.id,
+                    courseName: course.name,
+                    title: act.title,
+                    type: act.type,
+                    endTime: rawDue
+                )
+            }
+        }
+
+        return byKey.values.sorted { lhs, rhs in
+            let ld = lhs.deadlineDate ?? .distantFuture
+            let rd = rhs.deadlineDate ?? .distantFuture
+            return ld < rd
         }
     }
 
