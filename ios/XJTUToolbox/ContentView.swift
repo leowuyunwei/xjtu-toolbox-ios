@@ -7,22 +7,15 @@ struct RootTabView: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
+            Color.campusCanvas.ignoresSafeArea()
             TabView {
                 NavigationStack { HomeView() }
-                    .toolbarBackground(Color.campusTabBar, for: .tabBar)
-                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("首页", systemImage: "square.grid.2x2.fill") }
                 NavigationStack { ScheduleView() }
-                    .toolbarBackground(Color.campusTabBar, for: .tabBar)
-                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("课表", systemImage: "calendar") }
                 NavigationStack { ToolsView() }
-                    .toolbarBackground(Color.campusTabBar, for: .tabBar)
-                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("工具", systemImage: "square.grid.3x3.fill") }
                 NavigationStack { ProfileView() }
-                    .toolbarBackground(Color.campusTabBar, for: .tabBar)
-                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("我的", systemImage: "person.crop.circle") }
             }
             CampusAPIWebViewHost(webView: store.api.webView)
@@ -41,7 +34,6 @@ struct RootTabView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .background(Color.campusCanvas)
         .sheet(
             item: $activeLogin,
             onDismiss: {
@@ -81,6 +73,7 @@ struct RootTabView: View {
 
 struct HomeView: View {
     @EnvironmentObject private var store: CampusStore
+    @State private var showCreateEventSheet = false
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
     private let weekdayNames = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -101,10 +94,14 @@ struct HomeView: View {
                     .background(Color.campusBlue.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
                 }
 
+                if store.isAuthenticated || !store.customEvents.isEmpty || store.isSyncingAfterLogin {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        nextAgendaHeroCard(now: context.date)
+                    }
+                }
+
                 if !store.isAuthenticated && !store.isSyncingAfterLogin {
                     LoginPrompt(title: "连接校园账号", detail: "登录一次即可持久保存会话，自动同步课表、成绩、考试与思源学堂。", target: .jwxt)
-                } else {
-                    todayScheduleHeroCard
                 }
 
                 if let message = store.statusMessage {
@@ -114,8 +111,6 @@ struct HomeView: View {
                 if let upcoming = store.upcomingExam {
                     HomeUpcomingExamCard(upcoming: upcoming)
                 }
-
-                HomeAgendaQuickCard()
 
                 HomeUrgentLmsCard(lms: store.lms)
 
@@ -162,6 +157,17 @@ struct HomeView: View {
                     HomeServiceLink(title: "校园卡", subtitle: "余额与近期流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                 }
 
+                SectionTitle(title: "心栖一隅 · 情绪舒缓", subtitle: "忙着赶路时，也记得抱抱当下的自己")
+
+                HomeHumanCareCard()
+
+                LazyVGrid(columns: columns, spacing: 12) {
+                    HomeServiceLink(title: "慢呼吸减压", subtitle: "跟随光圈调节心率", icon: "wind", color: Color.campusSage, destination: BreathingSpaceView())
+                    HomeServiceLink(title: "情绪树洞", subtitle: "放飞烦恼 · 本机微记", icon: "paperplane.fill", color: Color.campusWarm, destination: MoodJournalView())
+                    HomeServiceLink(title: "白噪音与小憩", subtitle: "雨声海浪与远眺计时", icon: "headphones", color: Color.campusTeal, destination: MindfulFocusView())
+                    HomeServiceLink(title: "交大解忧签", subtitle: "校园暖心寄语收藏", icon: "sparkles", color: Color.campusPink, destination: CampusComfortNoteView())
+                }
+
                 if let updated = store.lastUpdated {
                     Text("数据更新时间：\(updated.formatted(date: .omitted, time: .shortened)) · 会话自动保活已开启")
                         .font(.caption2)
@@ -171,6 +177,14 @@ struct HomeView: View {
             .padding(.horizontal, 20)
             .padding(.top, 14)
             .padding(.bottom, 30)
+        }
+        .sheet(isPresented: $showCreateEventSheet) {
+            CustomEventEditorSheet(
+                initialDate: .now,
+                existingEvent: nil,
+                onSave: { event in store.addCustomEvent(event) },
+                onDelete: nil
+            )
         }
         .refreshable { await store.refresh(force: true) }
         .background(Color.campusCanvas.ignoresSafeArea())
@@ -201,76 +215,140 @@ struct HomeView: View {
         }
     }
 
-    private var todayScheduleHeroCard: some View {
-        let todayList = store.courses(on: store.todayWeekday)
-        return NavigationLink(destination: ScheduleView()) {
-            VStack(alignment: .leading, spacing: 13) {
-                HStack {
-                    Label("今日课表", systemImage: "sun.max.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.white.opacity(0.88))
-                    Spacer()
-                    Text("星期\(weekdayNames[store.todayWeekday - 1])")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.17), in: Capsule())
-                    Text(store.currentWeekLabel)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.17), in: Capsule())
-                }
+    private func nextAgendaHeroCard(now: Date) -> some View {
+        let cal = ExamCountdown.campusCalendar
+        let nowMinute = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        let remaining = store.remainingAgendaItemsToday(now: now)
+        let totalToday = store.agendaItems(on: now)
+        let tomorrowFirst = store.firstAgendaItemTomorrow(now: now)
+        let nextItem = remaining.first
 
-                if store.isLoading && store.courses.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView().tint(Color.white)
-                        Text("正在同步教务课表…")
-                            .font(.headline)
-                            .foregroundStyle(Color.white)
-                    }
-                    .padding(.vertical, 6)
-                } else if let first = todayList.first {
-                    Text("今天共 \(todayList.count) 门课程")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(Color.white)
-                    HStack(spacing: 10) {
-                        Image(systemName: "clock.fill")
-                        Text("第 \(first.start)-\(first.end) 节 (\(first.timeRangeText)) · \(first.name)")
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.94))
-                    .padding(13)
-                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 15))
-                    if !first.room.isEmpty {
-                        Text("\(first.room) · \(store.displayTermName)")
-                            .font(.caption)
-                            .foregroundStyle(Color.white.opacity(0.82))
-                    }
-                } else {
-                    Text("今天没有排课")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(Color.white)
-                    Text("课表来自教务系统 · \(store.displayTermName)")
-                        .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.82))
-                }
+        let headerTitle: String = {
+            if let nextItem {
+                return nextItem.isOngoing(at: nowMinute) ? "正在进行" : "今日下一个日程"
             }
-            .padding(20)
-            .background(
-                LinearGradient(
-                    colors: [Color.campusBlue, Color(red: 0.34, green: 0.50, blue: 0.98)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 26)
-            )
+            return totalToday.isEmpty ? "今日日程" : "今日日程已全部完成"
+        }()
+
+        return ZStack(alignment: .topTrailing) {
+            NavigationLink(destination: AgendaView()) {
+                VStack(alignment: .leading, spacing: 13) {
+                    HStack(spacing: 8) {
+                        Label(headerTitle, systemImage: "calendar.badge.clock")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                        Spacer()
+                        Text("星期\(weekdayNames[store.todayWeekday - 1])")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.17), in: Capsule())
+                        Text(store.currentWeekLabel)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.17), in: Capsule())
+                        Spacer().frame(width: 32)
+                    }
+
+                    if store.isLoading && store.courses.isEmpty && remaining.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(Color.white)
+                            Text("正在同步今日日程…")
+                                .font(.headline)
+                                .foregroundStyle(Color.white)
+                        }
+                        .padding(.vertical, 6)
+                    } else if let next = nextItem {
+                        HStack(spacing: 8) {
+                            Text(next.badgeLabel)
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Color.campusBlue)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.white, in: Capsule())
+                            Text(next.statusText(at: nowMinute))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.white.opacity(0.92))
+                        }
+
+                        Text(next.title)
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(Color.white)
+                            .lineLimit(2)
+
+                        HStack(spacing: 12) {
+                            Label(next.timeRangeText, systemImage: "clock.fill")
+                            if !next.location.isEmpty {
+                                Label(next.location, systemImage: "mappin.and.ellipse")
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .padding(12)
+                        .background(Color.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+
+                        if remaining.count > 1 {
+                            let after = remaining[1]
+                            Text("今日余下 \(remaining.count) 项 · 之后：\(after.timeRangeText) \(after.title)")
+                                .font(.caption)
+                                .foregroundStyle(Color.white.opacity(0.84))
+                                .lineLimit(1)
+                        } else {
+                            Text("这是今日最后一项安排 · 点击查看全部日程")
+                                .font(.caption)
+                                .foregroundStyle(Color.white.opacity(0.82))
+                        }
+                    } else {
+                        Text(totalToday.isEmpty ? "今天没有待办日程" : "今天的安排已悉数完成")
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(Color.white)
+                        Text(totalToday.isEmpty ? "享受这段属于自己的慢时光，也可以右上角记一条新日程。" : "辛苦啦，已结束的日程已为你自动收起，留点时间好好休息吧。")
+                            .font(.caption)
+                            .foregroundStyle(Color.white.opacity(0.86))
+                        if let tmr = tomorrowFirst {
+                            HStack(spacing: 8) {
+                                Image(systemName: "sunrise.fill")
+                                Text("明日预告：\(tmr.timeRangeText) · \(tmr.title)")
+                                    .lineLimit(1)
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.94))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+                .padding(20)
+                .background(
+                    LinearGradient(
+                        colors: [Color.campusBlue, Color(red: 0.34, green: 0.50, blue: 0.98)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: 26)
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                showCreateEventSheet = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 28, height: 28)
+                    .background(Color.white.opacity(0.22), in: Circle())
+            }
+            .padding(.top, 18)
+            .padding(.trailing, 18)
+            .accessibilityLabel("新建日程")
         }
-        .buttonStyle(.plain)
     }
 }
 
@@ -309,66 +387,6 @@ private struct HomeUpcomingExamCard: View {
             .campusCard()
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct HomeAgendaQuickCard: View {
-    @EnvironmentObject private var store: CampusStore
-    @State private var showAddEvent = false
-
-    var body: some View {
-        let todayItems = store.agendaItems(on: .now)
-        HStack(spacing: 12) {
-            NavigationLink(destination: AgendaView()) {
-                HStack(spacing: 12) {
-                    Image(systemName: "calendar.badge.clock")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Color.campusBlue)
-                        .frame(width: 40, height: 40)
-                        .background(Color.campusBlue.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(todayItems.isEmpty ? "今日日程：暂无安排" : "今日日程（共 \(todayItems.count) 项）")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.campusInk)
-                            .lineLimit(1)
-                        if let first = todayItems.first {
-                            Text("\(first.timeRangeText) · \(first.title)")
-                                .font(.caption)
-                                .foregroundStyle(Color.campusMuted)
-                                .lineLimit(1)
-                        } else {
-                            Text("已自动汇总课程与考试，支持新建个人日程")
-                                .font(.caption)
-                                .foregroundStyle(Color.campusMuted)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                }
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                showAddEvent = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 30, height: 30)
-                    .background(Color.campusBlue, in: Circle())
-            }
-            .accessibilityLabel("新建日程")
-        }
-        .padding(15)
-        .campusCard()
-        .sheet(isPresented: $showAddEvent) {
-            CustomEventEditorSheet(
-                initialDate: .now,
-                existingEvent: nil,
-                onSave: { event in store.addCustomEvent(event) },
-                onDelete: nil
-            )
-        }
     }
 }
 
@@ -619,6 +637,15 @@ struct ToolsView: View {
                     HomeServiceLink(title: "校园卡", subtitle: "余额与消费流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                     HomeServiceLink(title: "功能说明", subtitle: "查看模块接入状态", icon: "ellipsis.circle.fill", color: Color.campusMuted, destination: PendingFeaturesView())
                 }
+
+                SectionTitle(title: "心栖一隅 · 情绪舒缓", subtitle: "照顾好学习之外的心情与休息")
+
+                LazyVGrid(columns: columns, spacing: 13) {
+                    HomeServiceLink(title: "慢呼吸减压", subtitle: "4-7-8 / 盒式呼吸引导", icon: "wind", color: Color.campusSage, destination: BreathingSpaceView())
+                    HomeServiceLink(title: "情绪树洞", subtitle: "烦恼放飞与心情微记", icon: "paperplane.fill", color: Color.campusWarm, destination: MoodJournalView())
+                    HomeServiceLink(title: "白噪音与小憩", subtitle: "雨声海浪与远眺计时", icon: "headphones", color: Color.campusTeal, destination: MindfulFocusView())
+                    HomeServiceLink(title: "交大解忧签", subtitle: "校园暖心寄语收藏", icon: "sparkles", color: Color.campusPink, destination: CampusComfortNoteView())
+                }
             }
             .padding(20)
         }
@@ -684,7 +711,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.2 · 开源校园工具箱", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.3 · 开源校园工具箱", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -745,7 +772,7 @@ struct AboutView: View {
                     Text("西安交通大学校园工具箱 · iOS 原生版")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
-                    Text("0.3.2 · 全功能实用版")
+                    Text("0.3.3 · 全功能实用版")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.campusBlue)
                         .padding(.horizontal, 10)

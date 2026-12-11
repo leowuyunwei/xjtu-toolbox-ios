@@ -338,9 +338,41 @@ struct AgendaItem: Identifiable, Equatable {
     let location: String
     let timeRangeText: String
     let sortMinute: Int
+    /// End time in minutes since midnight (0...1440); all-day items use 24 * 60.
+    let endMinute: Int
+    let isAllDay: Bool
     let badgeLabel: String
     let accentColor: Color
     let kind: Kind
+
+    func isOngoing(at minuteOfDay: Int) -> Bool {
+        if isAllDay { return true }
+        return sortMinute <= minuteOfDay && minuteOfDay < endMinute
+    }
+
+    func hasEnded(at minuteOfDay: Int) -> Bool {
+        if isAllDay { return false }
+        return endMinute <= minuteOfDay
+    }
+
+    func statusText(at minuteOfDay: Int) -> String {
+        if isAllDay { return "全天日程" }
+        if minuteOfDay < sortMinute {
+            let diff = sortMinute - minuteOfDay
+            if diff < 60 { return "\(diff) 分钟后开始" }
+            let h = diff / 60
+            let m = diff % 60
+            return m == 0 ? "\(h) 小时后开始" : "\(h) 小时 \(m) 分钟后开始"
+        }
+        if minuteOfDay < endMinute {
+            let remain = endMinute - minuteOfDay
+            if remain < 60 { return "正在进行 · 余 \(remain) 分钟" }
+            let h = remain / 60
+            let m = remain % 60
+            return m == 0 ? "正在进行 · 余 \(h) 小时" : "正在进行 · 余 \(h) 小时 \(m) 分钟"
+        }
+        return "已结束"
+    }
 }
 
 struct AgendaDayGroup: Identifiable, Equatable {
@@ -848,6 +880,7 @@ final class CampusStore: ObservableObject {
             let dayCourses = courses(on: weekday, week: wk)
             for c in dayCourses {
                 let startMin = XjtuBellTime.slot(for: c.start, summer: summer)?.startMinuteOfDay ?? (c.start * 60)
+                let endMin = XjtuBellTime.slot(for: max(c.start, c.end), summer: summer)?.endMinuteOfDay ?? (startMin + 50)
                 let timeText = XjtuBellTime.timeRangeString(startSection: c.start, endSection: c.end, summer: summer)
                 let subParts = [
                     "第 \(c.start)-\(c.end) 节",
@@ -861,6 +894,8 @@ final class CampusStore: ObservableObject {
                     location: c.room,
                     timeRangeText: timeText.isEmpty ? "第 \(c.start)-\(c.end) 节" : timeText,
                     sortMinute: startMin,
+                    endMinute: endMin,
+                    isAllDay: false,
                     badgeLabel: "课程",
                     accentColor: c.color,
                     kind: .course(c)
@@ -873,6 +908,7 @@ final class CampusStore: ObservableObject {
             guard let examDate = ExamCountdown.parseDate(exam.examDate),
                   Self.campusDateString(from: examDate) == dateKey else { continue }
             let startMin = ExamCountdown.startMinuteOfDay(for: exam) ?? (8 * 60)
+            let endMin = ExamCountdown.endMinuteOfDay(for: exam) ?? (startMin + 120)
             let seatText = exam.seatNumber.isEmpty ? nil : "座位 \(exam.seatNumber)"
             let sub = [exam.examTime.isEmpty ? "考试时间待定" : exam.examTime, seatText].compactMap { $0 }.joined(separator: " · ")
             result.append(AgendaItem(
@@ -882,6 +918,8 @@ final class CampusStore: ObservableObject {
                 location: exam.location,
                 timeRangeText: exam.examTime.isEmpty ? "考试" : exam.examTime,
                 sortMinute: startMin,
+                endMinute: endMin,
+                isAllDay: false,
                 badgeLabel: "考试",
                 accentColor: Color.campusPink,
                 kind: .exam(exam)
@@ -890,6 +928,7 @@ final class CampusStore: ObservableObject {
 
         // 3. User-created custom schedule events on this calendar date
         for ev in customEvents where ev.dateString == dateKey {
+            let resolvedEnd = ev.isAllDay ? (24 * 60) : max(ev.startMinute + 1, ev.endMinute)
             result.append(AgendaItem(
                 id: "custom-\(ev.id)",
                 title: ev.title,
@@ -897,6 +936,8 @@ final class CampusStore: ObservableObject {
                 location: ev.location,
                 timeRangeText: ev.timeRangeText,
                 sortMinute: ev.isAllDay ? -1 : ev.startMinute,
+                endMinute: resolvedEnd,
+                isAllDay: ev.isAllDay,
                 badgeLabel: "自建",
                 accentColor: ev.colorTag.swiftUIColor,
                 kind: .custom(ev)
@@ -907,6 +948,26 @@ final class CampusStore: ObservableObject {
             if lhs.sortMinute != rhs.sortMinute { return lhs.sortMinute < rhs.sortMinute }
             return lhs.title < rhs.title
         }
+    }
+
+    /// Returns today's agenda items that have not ended at `now`, sorting timed ongoing/upcoming
+    /// items before all-day items so the Home hero card highlights the most actionable next item.
+    func remainingAgendaItemsToday(now: Date = .now) -> [AgendaItem] {
+        let cal = ExamCountdown.campusCalendar
+        let nowMinute = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        let allToday = agendaItems(on: now)
+        let active = allToday.filter { !$0.hasEnded(at: nowMinute) }
+        return active.sorted { lhs, rhs in
+            if lhs.isAllDay != rhs.isAllDay { return !lhs.isAllDay }
+            if lhs.sortMinute != rhs.sortMinute { return lhs.sortMinute < rhs.sortMinute }
+            return lhs.title < rhs.title
+        }
+    }
+
+    func firstAgendaItemTomorrow(now: Date = .now) -> AgendaItem? {
+        let cal = ExamCountdown.campusCalendar
+        guard let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now)) else { return nil }
+        return agendaItems(on: tomorrow).first
     }
 
     func agendaIndicators(on date: Date) -> AgendaDayIndicators {
@@ -987,4 +1048,6 @@ extension Color {
     static let campusGreen = Color(red: 0.20, green: 0.67, blue: 0.50)
     static let campusPink = Color(red: 0.89, green: 0.36, blue: 0.57)
     static let campusTeal = Color(red: 0.12, green: 0.60, blue: 0.72)
+    static let campusWarm = Color(red: 0.94, green: 0.64, blue: 0.42)
+    static let campusSage = Color(red: 0.34, green: 0.66, blue: 0.56)
 }

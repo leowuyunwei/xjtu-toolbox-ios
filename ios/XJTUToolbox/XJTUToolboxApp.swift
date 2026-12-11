@@ -18,7 +18,8 @@ struct XJTUToolboxApp: App {
     }
 
     /// Locks the bottom tab bar to a single opaque slate-blue-gray surface across both scrolled and scroll-edge
-    /// states so it never turns pure white at the bottom of a ScrollView or washes out the tab labels.
+    /// states without forcing `isTranslucent = false` (which shrinks child safe-area frames and exposes a black gap
+    /// above the tab bar) and with a transparent shadow image so no black divider bar appears.
     private static func configureFixedTabBarAppearance() {
         let appearance = UITabBarAppearance()
         appearance.configureWithOpaqueBackground()
@@ -28,7 +29,8 @@ struct XJTUToolboxApp: App {
         let selectedColor = UIColor(red: 0.20, green: 0.36, blue: 0.91, alpha: 1.0)
 
         appearance.backgroundColor = barBackground
-        appearance.shadowColor = UIColor(red: 0.78, green: 0.82, blue: 0.89, alpha: 0.90)
+        appearance.shadowColor = .clear
+        appearance.shadowImage = UIImage()
 
         for itemAppearance in [
             appearance.stackedLayoutAppearance,
@@ -44,8 +46,7 @@ struct XJTUToolboxApp: App {
         let tabBar = UITabBar.appearance()
         tabBar.standardAppearance = appearance
         tabBar.scrollEdgeAppearance = appearance
-        tabBar.isTranslucent = false
-        tabBar.barTintColor = barBackground
+        tabBar.shadowImage = UIImage()
         tabBar.unselectedItemTintColor = normalColor
         tabBar.tintColor = selectedColor
     }
