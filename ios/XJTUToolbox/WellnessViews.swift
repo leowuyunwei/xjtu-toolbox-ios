@@ -455,10 +455,10 @@ struct MoodJournalView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("此处仅有你自己的声音", systemImage: "lock.fill")
+                    Label("只属于你的静谧空间", systemImage: "lock.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.campusSage)
-                    Text("所有写下的内容仅保存在本机或随纸飞机散去，不上传任何服务器。")
+                    Text("安心写下此刻的感受，一切仅留存在这台设备里。")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
                 }
@@ -467,8 +467,8 @@ struct MoodJournalView: View {
                 .background(Color.campusSage.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
 
                 Picker("树洞模式", selection: $modeIndex) {
-                    Text("放飞烦恼（不留痕）").tag(0)
-                    Text("心情微记（本机保存）").tag(1)
+                    Text("放飞烦恼").tag(0)
+                    Text("心情微记").tag(1)
                 }
                 .pickerStyle(.segmented)
 
@@ -588,7 +588,7 @@ struct MoodJournalView: View {
                 Button {
                     saveMoodEntry()
                 } label: {
-                    Label("保存到本机树洞", systemImage: "bookmark.fill")
+                    Label("记入树洞", systemImage: "bookmark.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity)
@@ -600,7 +600,7 @@ struct MoodJournalView: View {
             .padding(16)
             .campusCard()
 
-            SectionTitle(title: "过往微记", subtitle: "仅存于当前设备（共 \(entries.count) 条）")
+            SectionTitle(title: "过往微记", subtitle: "共 \(entries.count) 条记录")
 
             if entries.isEmpty {
                 EmptyState(icon: "book.closed", title: "树洞里还没有记录", detail: "写下开心的小事或情绪起伏，过一段时间回看会更有力量。")
@@ -938,7 +938,7 @@ struct MindfulFocusView: View {
 
     private var soundSelectorCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("环境声景（纯本地合成，无需联网）")
+            Text("环境声景")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color.campusInk)
 

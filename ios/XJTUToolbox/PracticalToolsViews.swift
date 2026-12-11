@@ -38,7 +38,7 @@ struct ExamScheduleView: View {
                     EmptyState(
                         icon: "pencil.and.list.clipboard",
                         title: "暂无已发布的考试安排",
-                        detail: "教务系统尚未公布本学期考试场次，公布后下拉刷新即可自动同步。"
+                        detail: "本学期考试场次公布后下拉刷新即可查看。"
                     )
                 } else {
                     ForEach(store.exams) { exam in
@@ -62,7 +62,7 @@ struct ExamScheduleView: View {
             Text(store.exams.isEmpty ? "暂无待考科目" : "本学期考试已全部结束")
                 .font(.title2.bold())
                 .foregroundStyle(Color.white)
-            Text("考场、时间与座位号均实时同步自西安交大教务系统。")
+            Text("祝你考试顺利，从容发挥。")
                 .font(.caption)
                 .foregroundStyle(Color.white.opacity(0.82))
         }
@@ -362,7 +362,7 @@ struct EmptyClassroomView: View {
         HStack {
             SectionTitle(
                 title: "\(roomStore.selectedBuilding) 教室状态",
-                subtitle: "绿格=空闲 · 灰格=有课（共 \(roomStore.filteredCdnRooms.count) 间符合条件）"
+                subtitle: "绿格空闲 · 灰格有课（共 \(roomStore.filteredCdnRooms.count) 间）"
             )
             Spacer()
             if roomStore.isLoading { ProgressView().controlSize(.small) }
@@ -390,7 +390,7 @@ struct EmptyClassroomView: View {
     private var directFilterPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !store.isAuthenticated {
-                LoginPrompt(title: "连接教务系统实时查空教室", detail: "直连教务系统接口按校区、教学楼与节次实时查询。", target: .jwxt)
+                LoginPrompt(title: "登录教务实时查询", detail: "按校区、教学楼与节次查看空闲教室。", target: .jwxt)
             } else {
                 if !roomStore.directCampuses.isEmpty {
                     HStack {
@@ -556,8 +556,8 @@ struct LmsView: View {
                     ProgressView("正在同步思源学堂…").frame(maxWidth: .infinity).padding(24)
                 } else if !lms.isAuthenticated && lms.todos.isEmpty && lms.courses.isEmpty {
                     LoginPrompt(
-                        title: "连接思源学堂",
-                        detail: "使用统一身份认证同步未交作业截止时间、在线测试提醒、课程活动与课程公告。",
+                        title: "登录思源学堂",
+                        detail: "查看作业截止提醒、课程活动与公告。",
                         target: .lms
                     )
                 } else if tabIndex == 0 {
@@ -637,7 +637,7 @@ struct LmsView: View {
             Text(lms.isScanningDeadlines ? "正在汇总本学期待交任务…" : (lms.todos.isEmpty ? "当前没有待交作业" : "共有 \(lms.todos.count) 项待完成任务"))
                 .font(.title2.bold())
                 .foregroundStyle(Color.white)
-            Text("实时同步 lms.xjtu.edu.cn 待办事项、作业评分记录与课程公告。")
+            Text("作业截止提醒、课程资料与课程公告")
                 .font(.caption)
                 .foregroundStyle(Color.white.opacity(0.84))
         }
@@ -680,7 +680,7 @@ struct LmsView: View {
             EmptyState(
                 icon: "books.vertical",
                 title: "暂未读取到课程列表",
-                detail: "请下拉刷新或重新验证统一身份认证会话。"
+                detail: "下拉刷新或重新登录后查看。"
             )
         } else {
             ForEach(lms.courses) { course in
@@ -1275,7 +1275,7 @@ struct WebVPNToolView: View {
                     Text("WebVPN 链接互转与内网直达")
                         .font(.title2.bold())
                         .foregroundStyle(Color.white)
-                    Text("输入任意校内网址自动编码为 webvpn.xjtu.edu.cn 地址，或将 WebVPN 链接还原为原始地址。")
+                    Text("校内网址与校外 WebVPN 链接双向转换。")
                         .font(.caption)
                         .foregroundStyle(Color.white.opacity(0.85))
                 }
@@ -1323,7 +1323,7 @@ struct WebVPNToolView: View {
                                 Button {
                                     previewURL = IdentifiableURL(url: target)
                                 } label: {
-                                    Label("内置网页打开", systemImage: "safari")
+                                    Label("直接打开", systemImage: "safari")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(Color.campusBlue)
                                         .padding(.horizontal, 14)
@@ -1340,7 +1340,7 @@ struct WebVPNToolView: View {
                     copiedHint = false
                 }
 
-                SectionTitle(title: "常用校内服务一键 WebVPN 打开", subtitle: "共享当前 App 统一认证 Cookie，无需重复输入密码")
+                SectionTitle(title: "常用校内站点", subtitle: "校外一键访问")
 
                 ForEach(presets) { item in
                     let vpnString = WebVPNCodec.toVpnURL(item.url)

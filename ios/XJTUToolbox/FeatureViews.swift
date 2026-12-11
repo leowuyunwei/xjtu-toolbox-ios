@@ -110,7 +110,7 @@ struct GradeView: View {
                 HStack {
                     SectionTitle(
                         title: selectedTerm == "ALL" ? "全部课程成绩" : XjtuBellTime.displayTerm(selectedTerm),
-                        subtitle: "共 \(displayedGrades.count) 门 · \(totalCredits.formatted()) 学分（点击卡片展开平时/期末明细）"
+                        subtitle: "共 \(displayedGrades.count) 门 · \(totalCredits.formatted()) 学分"
                     )
                     Spacer()
                     Button {
@@ -157,7 +157,7 @@ struct GradeView: View {
 
     private var summaryHeaderCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(selectedTerm == "ALL" ? "全学程按学分加权 · 教务系统成绩" : "\(XjtuBellTime.displayTerm(selectedTerm)) · 按学分加权")
+            Text(selectedTerm == "ALL" ? "全部学期成绩" : XjtuBellTime.displayTerm(selectedTerm))
                 .font(.subheadline)
                 .foregroundStyle(Color.white.opacity(0.86))
 
@@ -311,7 +311,7 @@ struct CampusCardView: View {
                 }
                 Text("校园卡余额与流水")
                     .font(.title2.bold())
-                Text("由西安交通大学校园卡官方网页展示实时信息。")
+                Text("查看实时余额与消费流水")
                     .font(.caption)
                     .foregroundStyle(Color.white.opacity(0.86))
             }
@@ -328,27 +328,22 @@ struct CampusCardView: View {
             )
 
             VStack(alignment: .leading, spacing: 12) {
-                Text("打开学校官方校园卡页面")
+                Text("进入校园卡服务")
                     .font(.headline)
                     .foregroundStyle(Color.campusInk)
-                Text("在内置网页中完成学校单点登录，即可查看实时余额、消费账单与充值服务。认证过程由学校网页处理；此 App 不读取或保存密码。")
+                Text("查看校园卡余额、近期消费账单及在线充值。")
                     .font(.subheadline)
                     .foregroundStyle(Color.campusMuted)
                     .fixedSize(horizontal: false, vertical: true)
                 Button {
                     store.loginRequest = .campusCard
                 } label: {
-                    Label(store.isCardPortalConnected ? "继续打开校园卡" : "连接校园卡", systemImage: "arrow.up.right.square")
+                    Label(store.isCardPortalConnected ? "继续查看校园卡" : "打开校园卡", systemImage: "arrow.up.right.square")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)
                         .background(Color.campusBlue, in: Capsule())
-                }
-                if store.isCardPortalConnected {
-                    Text("校园卡官方网页已连接；关闭网页后可从这里再次进入。")
-                        .font(.caption)
-                        .foregroundStyle(Color.campusGreen)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

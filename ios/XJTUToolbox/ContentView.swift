@@ -108,7 +108,7 @@ struct HomeView: View {
                 }
 
                 if !store.isAuthenticated && !store.isSyncingAfterLogin {
-                    LoginPrompt(title: "连接校园账号", detail: "登录一次即可持久保存会话，自动同步课表、成绩、考试与思源学堂。", target: .jwxt)
+                    LoginPrompt(title: "登录校园账号", detail: "同步课表、成绩、考试与思源学堂。", target: .jwxt)
                 }
 
                 if let message = store.statusMessage {
@@ -135,7 +135,7 @@ struct HomeView: View {
                 }
 
                 HStack {
-                    SectionTitle(title: "校园服务", subtitle: "已接入的真实校园功能")
+                    SectionTitle(title: "校园服务", subtitle: "常用学习与生活")
                     Spacer()
                     if store.isLoading { ProgressView().controlSize(.small) }
                 }
@@ -143,10 +143,10 @@ struct HomeView: View {
                 LazyVGrid(columns: columns, spacing: 12) {
                     HomeServiceLink(title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, destination: AgendaView())
                     HomeServiceLink(title: "图书馆选座", subtitle: "平面图选座与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
-                    HomeServiceLink(title: "思源学堂", subtitle: "作业 DDL 与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
-                    HomeServiceLink(title: "空闲教室", subtitle: "全天课表快照与直查", icon: "building.2.fill", color: Color.campusCourseBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
+                    HomeServiceLink(title: "思源学堂", subtitle: "作业截止与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
+                    HomeServiceLink(title: "空闲教室", subtitle: "教学楼空闲时段", icon: "building.2.fill", color: Color.campusCourseBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
                     HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
-                    HomeServiceLink(title: "成绩与 GPA", subtitle: "平时/期末明细与均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
+                    HomeServiceLink(title: "成绩与 GPA", subtitle: "成绩单与绩点均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
                     HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
                     HomeServiceLink(title: "校园卡", subtitle: "余额与近期流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                 }
@@ -156,7 +156,7 @@ struct HomeView: View {
                 LazyVGrid(columns: columns, spacing: 12) {
                     NavigationLink(destination: GradeView()) {
                         let scoreCap = store.weightedAverageScore.map { String(format: "均分 %.1f · \(store.grades.count) 门", $0) }
-                            ?? (store.grades.isEmpty ? "登录教务查看" : "\(store.grades.count) 条成绩记录")
+                            ?? (store.grades.isEmpty ? "登录后查看" : "\(store.grades.count) 条成绩记录")
                         SummaryTile(
                             title: "加权平均绩点",
                             value: store.grades.isEmpty ? "—" : String(format: "%.2f", store.gpa),
@@ -168,8 +168,8 @@ struct HomeView: View {
                     NavigationLink(destination: EmptyClassroomView(roomStore: store.emptyRoom)) {
                         SummaryTile(
                             title: "空闲教室",
-                            value: "免登录速查",
-                            caption: "四校区全天节次与直查",
+                            value: "立即查询",
+                            caption: "四校区教学楼",
                             icon: "building.2.fill",
                             color: Color.campusTeal
                         )
@@ -178,7 +178,7 @@ struct HomeView: View {
                 .buttonStyle(.plain)
 
                 if let updated = store.lastUpdated {
-                    Text("数据更新时间：\(updated.formatted(date: .omitted, time: .shortened)) · 会话自动保活已开启")
+                    Text("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
                         .font(.caption2)
                         .foregroundStyle(Color.campusMuted)
                 }
@@ -328,7 +328,7 @@ struct HomeView: View {
                         Text(totalToday.isEmpty ? "今天没有待办日程" : "今天的安排已悉数完成")
                             .font(.title2.weight(.bold))
                             .foregroundStyle(Color.white)
-                        Text(totalToday.isEmpty ? "享受这段属于自己的慢时光，也可以右上角记一条新日程。" : "辛苦啦，已结束的日程已为你自动收起，留点时间好好休息吧。")
+                        Text(totalToday.isEmpty ? "享受这段属于自己的慢时光吧。" : "辛苦啦，留点时间好好休息吧。")
                             .font(.caption)
                             .foregroundStyle(Color.white.opacity(0.86))
                         if let tmr = tomorrowFirst {
@@ -655,14 +655,13 @@ struct ToolsView: View {
                     HomeServiceLink(title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, destination: AgendaView())
                     HomeServiceLink(title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
                     HomeServiceLink(title: "思源学堂", subtitle: "待交作业与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
-                    HomeServiceLink(title: "空闲教室", subtitle: "全天快照与教务直查", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
+                    HomeServiceLink(title: "空闲教室", subtitle: "按校区与节次查找", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
                     HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
-                    HomeServiceLink(title: "成绩与 GPA", subtitle: "平时期末明细与均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
+                    HomeServiceLink(title: "成绩与 GPA", subtitle: "成绩单与绩点均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
                     HomeServiceLink(title: "我的课表", subtitle: "全学期周次浏览", icon: "calendar", color: Color.campusBlue, destination: ScheduleView())
                     HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
-                    HomeServiceLink(title: "WebVPN 工具", subtitle: "校外内网链接互转", icon: "network.badge.shield.half.filled", color: Color.campusPurple, destination: WebVPNToolView())
+                    HomeServiceLink(title: "WebVPN 工具", subtitle: "校外访问转换", icon: "network.badge.shield.half.filled", color: Color.campusPurple, destination: WebVPNToolView())
                     HomeServiceLink(title: "校园卡", subtitle: "余额与消费流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
-                    HomeServiceLink(title: "功能说明", subtitle: "查看模块接入状态", icon: "ellipsis.circle.fill", color: Color.campusMuted, destination: PendingFeaturesView())
                 }
 
                 SectionTitle(title: "心栖一隅 · 情绪舒缓", subtitle: "照顾好学习之外的心情与休息")
@@ -694,14 +693,14 @@ struct ProfileView: View {
                         .font(.system(size: 66))
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(Color.white, Color.campusBlue)
-                    Text(store.isAuthenticated ? "校园统一认证已连接" : "尚未连接校园账号")
+                    Text(store.isAuthenticated ? "校园账号已登录" : "尚未登录校园账号")
                         .font(.title2.bold())
                         .foregroundStyle(Color.campusInk)
-                    Text(store.isAuthenticated ? "已启用持久化 Cookie 与自动无感续签保活" : "使用学校官方登录页安全连接")
+                    Text(store.isAuthenticated ? "西安交通大学统一身份认证" : "登录后同步你的校园数据")
                         .font(.subheadline)
                         .foregroundStyle(Color.campusMuted)
                     Button { store.loginRequest = .jwxt } label: {
-                        Label(store.isAuthenticated ? "重新验证统一认证" : "连接校园账号", systemImage: "person.badge.key.fill")
+                        Label(store.isAuthenticated ? "重新登录" : "登录校园账号", systemImage: "person.badge.key.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.white)
                             .padding(.horizontal, 18)
@@ -709,7 +708,7 @@ struct ProfileView: View {
                             .background(Color.campusBlue, in: Capsule())
                     }
                     Button { store.loginRequest = .campusCard } label: {
-                        Label(store.isCardPortalConnected ? "重新打开校园卡" : "打开校园卡", systemImage: "creditcard")
+                        Label(store.isCardPortalConnected ? "继续查看校园卡" : "打开校园卡", systemImage: "creditcard")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.campusBlue)
                             .padding(.horizontal, 18)
@@ -724,12 +723,10 @@ struct ProfileView: View {
                 AppearanceSettingsCard()
 
                 VStack(spacing: 0) {
-                    ProfileRow(icon: "lock.shield.fill", title: "会话长效保活", detail: "钥匙串持久化 Cookie + CAS 自动续签")
-                    Divider().padding(.leading, 56)
-                    ProfileRow(icon: "calendar", title: "教务数据", detail: store.isAuthenticated ? "课表、成绩明细与考试安排已连接" : "尚未连接")
+                    ProfileRow(icon: "calendar", title: "教务信息", detail: store.isAuthenticated ? "已同步课表、成绩与考试" : "尚未登录")
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: LmsView(lms: store.lms)) {
-                        ProfileRow(icon: "book.pages.fill", title: "思源学堂", detail: store.lms.isAuthenticated ? "待办 \(store.lms.todos.count) 项 · 课程 \(store.lms.courses.count) 门" : "点击同步作业 DDL 与课程", showsChevron: true)
+                        ProfileRow(icon: "book.pages.fill", title: "思源学堂", detail: store.lms.isAuthenticated ? "待办 \(store.lms.todos.count) 项 · 课程 \(store.lms.courses.count) 门" : "查看作业与课程", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: LibraryView(library: store.library)) {
@@ -737,11 +734,11 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: WebVPNToolView()) {
-                        ProfileRow(icon: "network.badge.shield.half.filled", title: "WebVPN 工具", detail: "校外转换并打开校内网址", showsChevron: true)
+                        ProfileRow(icon: "network.badge.shield.half.filled", title: "WebVPN 工具", detail: "校外访问校内网站", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.4 · 开源校园工具箱", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.5", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -821,51 +818,24 @@ private struct AppearanceSettingsCard: View {
     }
 }
 
-struct PendingFeaturesView: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Image(systemName: "checkmark.shield.fill")
-                .font(.system(size: 34))
-                .foregroundStyle(Color.campusBlue)
-            Text("功能接入说明")
-                .font(.title2.bold())
-                .foregroundStyle(Color.campusInk)
-            Text("当前已完整接入：统一身份认证长效保活、教务课表（含全周次浏览与冬夏作息）、成绩单（含平时/期末分项与百分制加权均分）、考试安排与倒计时、图书馆座位预约、空闲教室（CDN 全天快照 + 教务直连）、思源学堂（待交作业 DDL、课程活动、批改记录与公告）、官方校历与节假日、校园卡及 WebVPN 链接工具。")
-                .font(.subheadline)
-                .foregroundStyle(Color.campusMuted)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("学院/书院官网通知站点启用了动态挑战校验机制，为遵循安全合规原则暂不自动抓取；社区模块按项目规划不实现。")
-                .font(.caption)
-                .foregroundStyle(Color.campusMuted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(22)
-        .campusCard()
-        .padding(20)
-        .background(Color.campusCanvas.ignoresSafeArea())
-        .navigationTitle("功能状态")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 struct AboutView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(spacing: 12) {
-                    Image(systemName: "mountain.2.fill")
-                        .font(.system(size: 38))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 82, height: 82)
-                        .background(Color.campusBlue.gradient, in: RoundedRectangle(cornerRadius: 25))
-                    Text("岱宗盒子 iOS")
+                    Image("AppLogo")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 84, height: 84)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
+                    Text("岱宗盒子")
                         .font(.title2.bold())
                         .foregroundStyle(Color.campusInk)
-                    Text("西安交通大学校园工具箱 · iOS 原生版")
+                    Text("西安交通大学校园助手")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
-                    Text("0.3.4 · 全功能实用版")
+                    Text("v0.3.5")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.campusBlue)
                         .padding(.horizontal, 10)
@@ -877,10 +847,10 @@ struct AboutView: View {
                 .campusCard()
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("已实现功能")
+                    Text("关于应用")
                         .font(.headline)
                         .foregroundStyle(Color.campusInk)
-                    Text("统一身份认证长效保活与自动续签、教务课表（周次切换与作息时间）、成绩与 GPA（学期筛选、平时/期末占比与百分制均分）、考试安排与倒计时、图书馆三校区平面图选座与扫码签到、空闲教室双源查询、思源学堂作业 DDL 与公告、官方校历节假日、校园卡及 WebVPN 链接转换。")
+                    Text("陪伴交大日常的校园助手，整合课表日程、成绩考试、图书馆选座、空闲教室、思源学堂与情绪舒缓空间。")
                         .font(.subheadline)
                         .foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -888,11 +858,6 @@ struct AboutView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(18)
                 .campusCard()
-
-                Text("此应用为非官方客户端。账号认证由学校网页处理，数据请求直接发送至学校服务，不经过第三方中转保存密码。")
-                    .font(.caption)
-                    .foregroundStyle(Color.campusMuted)
-                    .padding(.horizontal, 4)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Copyright © 2026 XJTU Toolbox iOS contributors")

@@ -18,10 +18,10 @@ struct CampusLoginSheet: View {
 
     private var sheetTitle: String {
         switch target {
-        case .jwxt: "连接教务系统"
-        case .library: "连接图书馆选座"
-        case .lms: "连接思源学堂"
-        case .campusCard: "连接校园卡"
+        case .jwxt: "登录教务系统"
+        case .library: "登录图书馆"
+        case .lms: "登录思源学堂"
+        case .campusCard: "校园卡"
         }
     }
 
@@ -29,9 +29,9 @@ struct CampusLoginSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("使用学校统一身份认证")
+                    Text("西安交通大学统一身份认证")
                         .font(.headline).foregroundStyle(Color.campusInk)
-                    Text("请在学校官方登录页完成认证。登录一次即可共享统一认证会话并自动刷新主页；此 App 不读取或保存你的密码。")
+                    Text("请使用西安交通大学统一身份认证登录。")
                         .font(.caption).foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)
                     Picker("登录目标", selection: $target) {
@@ -60,14 +60,14 @@ struct CampusLoginSheet: View {
                 .id(target)
                 .overlay {
                     if isFinishing && target != .campusCard {
-                        ProgressView("认证成功，正在返回并刷新主页…")
+                        ProgressView("正在进入…")
                             .padding(18)
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                     } else if cardPortalReady && target == .campusCard {
                         VStack(spacing: 7) {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.campusGreen)
-                            Text("已进入校园卡官方页面").font(.caption.weight(.semibold))
-                            Text("余额和流水显示在网页中").font(.caption2).foregroundStyle(Color.campusMuted)
+                            Text("已进入校园卡页面").font(.caption.weight(.semibold))
+                            Text("余额与近期消费账单显示在下方").font(.caption2).foregroundStyle(Color.campusMuted)
                         }
                         .padding(13).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

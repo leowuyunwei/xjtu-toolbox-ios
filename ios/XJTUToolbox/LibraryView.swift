@@ -79,8 +79,8 @@ struct LibraryView: View {
 
                     if library.requiresLogin {
                         LoginPrompt(
-                            title: "连接图书馆座位系统",
-                            detail: "使用西安交通大学统一身份认证登录（校园网直连，校外自动切换 WebVPN）。",
+                            title: "登录图书馆选座",
+                            detail: "登录后即可查看实时座位并进行预约与签到。",
                             target: .library
                         )
                     } else {

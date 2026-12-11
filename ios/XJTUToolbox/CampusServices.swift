@@ -118,15 +118,15 @@ enum EmptyRoomSourceMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .cdn: "课表快照（免登录·全天节次）"
-        case .direct: "教务直查（实时接口）"
+        case .cdn: "全天课表"
+        case .direct: "实时查询"
         }
     }
 
     var shortLabel: String {
         switch self {
-        case .cdn: "全天快照"
-        case .direct: "教务直查"
+        case .cdn: "全天课表"
+        case .direct: "实时查询"
         }
     }
 }
