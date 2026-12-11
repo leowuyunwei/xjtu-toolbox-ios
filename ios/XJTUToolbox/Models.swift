@@ -62,7 +62,7 @@ struct Course: Identifiable, Codable, Equatable {
     }
 
     var color: Color {
-        let palette: [Color] = [Color.campusBlue, Color.campusOrange, Color.campusPurple, Color.campusGreen, Color.campusPink]
+        let palette: [Color] = [Color.campusCourseBlue, Color.campusOrange, Color.campusPurple, Color.campusGreen, Color.campusPink]
         return palette[max(0, (weekday - 1) % palette.count)]
     }
 }
@@ -1038,11 +1038,16 @@ final class CampusStore: ObservableObject {
 }
 
 extension Color {
-    static let campusBlue = Color(red: 0.20, green: 0.36, blue: 0.91)
-    static let campusInk = Color(red: 0.10, green: 0.15, blue: 0.25)
-    static let campusMuted = Color(red: 0.46, green: 0.51, blue: 0.61)
-    static let campusCanvas = Color(red: 0.96, green: 0.97, blue: 0.99)
-    static let campusTabBar = Color(red: 0.90, green: 0.92, blue: 0.96)
+    /// Primary accent — shifts with the time-of-day emotional phase (see `CampusTheme`).
+    static var campusBlue: Color { Color(uiColor: CampusTheme.dynamicAccent) }
+    /// Stable brand blue used for course category coloring.
+    static let campusCourseBlue = Color(red: 0.20, green: 0.36, blue: 0.91)
+    static var campusInk: Color { Color(uiColor: CampusTheme.dynamicInk) }
+    static var campusMuted: Color { Color(uiColor: CampusTheme.dynamicMuted) }
+    static var campusCanvas: Color { Color(uiColor: CampusTheme.dynamicCanvas) }
+    static var campusSurface: Color { Color(uiColor: CampusTheme.dynamicSurface) }
+    static var campusHairline: Color { Color(uiColor: CampusTheme.dynamicHairline) }
+    static var campusTabBar: Color { Color(uiColor: CampusTheme.dynamicTabBar) }
     static let campusOrange = Color(red: 0.97, green: 0.56, blue: 0.25)
     static let campusPurple = Color(red: 0.52, green: 0.40, blue: 0.88)
     static let campusGreen = Color(red: 0.20, green: 0.67, blue: 0.50)

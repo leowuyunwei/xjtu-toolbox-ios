@@ -215,7 +215,7 @@ struct GradeView: View {
                 .foregroundStyle(active ? Color.white : Color.campusInk)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 8)
-                .background(active ? Color.campusBlue : Color.white, in: Capsule())
+                .background(active ? Color.campusBlue : Color.campusSurface, in: Capsule())
         }
         .buttonStyle(.plain)
     }

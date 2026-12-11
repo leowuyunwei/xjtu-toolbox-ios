@@ -115,19 +115,22 @@ enum CampusCareContent {
 // MARK: - Home Warm Greeting Card
 
 struct HomeHumanCareCard: View {
+    @EnvironmentObject private var theme: ThemeStore
     @State private var noteIndex: Int = CampusCareContent.initialNoteIndex()
 
     var body: some View {
         let greeting = CampusCareContent.greeting()
         let note = CampusCareContent.comfortNotes[noteIndex % CampusCareContent.comfortNotes.count]
+        let phaseGlow = CampusTheme.glowColor(for: theme.phase)
+        let phaseAccent = CampusTheme.accentColor(for: theme.phase)
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: greeting.icon)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.campusWarm)
+                    .foregroundStyle(phaseAccent)
                     .frame(width: 34, height: 34)
-                    .background(Color.campusWarm.opacity(0.15), in: Circle())
+                    .background(phaseGlow.opacity(0.18), in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text(greeting.headline)
                         .font(.subheadline.weight(.bold))
@@ -144,9 +147,9 @@ struct HomeHumanCareCard: View {
                 } label: {
                     Image(systemName: "sparkles")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.campusWarm)
+                        .foregroundStyle(phaseAccent)
                         .padding(8)
-                        .background(Color.campusWarm.opacity(0.14), in: Circle())
+                        .background(phaseGlow.opacity(0.16), in: Circle())
                 }
                 .accessibilityLabel("换一句暖心寄语")
             }
@@ -174,7 +177,7 @@ struct HomeHumanCareCard: View {
                 .padding(12)
                 .background(
                     LinearGradient(
-                        colors: [Color.campusWarm.opacity(0.08), Color.campusSage.opacity(0.08)],
+                        colors: [phaseGlow.opacity(0.14), Color.campusSage.opacity(0.10)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),

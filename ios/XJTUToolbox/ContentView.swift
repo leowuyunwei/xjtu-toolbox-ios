@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootTabView: View {
     @EnvironmentObject private var store: CampusStore
+    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var activeLogin: LoginTarget?
 
@@ -56,6 +57,7 @@ struct RootTabView: View {
                 }
             }
             .environmentObject(store)
+            .environmentObject(theme)
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
@@ -66,13 +68,18 @@ struct RootTabView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             store.handleScenePhaseChange(newPhase)
+            theme.refresh()
         }
-        .tint(Color.campusBlue)
+        .onAppear { theme.apply() }
+        .onChange(of: theme.phase) { _, _ in theme.apply() }
+        .preferredColorScheme(theme.preferredColorScheme)
+        .tint(CampusTheme.accentColor(for: theme.phase))
     }
 }
 
 struct HomeView: View {
     @EnvironmentObject private var store: CampusStore
+    @EnvironmentObject private var theme: ThemeStore
     @State private var showCreateEventSheet = false
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
     private let weekdayNames = ["一", "二", "三", "四", "五", "六", "日"]
@@ -116,29 +123,16 @@ struct HomeView: View {
 
                 HomeLibraryActiveCard(library: store.library)
 
+                SectionTitle(title: "心栖一隅 · 情绪舒缓", subtitle: "忙着赶路时，也记得抱抱当下的自己")
+
+                HomeHumanCareCard()
+
                 LazyVGrid(columns: columns, spacing: 12) {
-                    NavigationLink(destination: EmptyClassroomView(roomStore: store.emptyRoom)) {
-                        SummaryTile(
-                            title: "空闲教室",
-                            value: "免登录速查",
-                            caption: "四校区全天节次与直查",
-                            icon: "building.2.fill",
-                            color: Color.campusTeal
-                        )
-                    }
-                    NavigationLink(destination: GradeView()) {
-                        let scoreCap = store.weightedAverageScore.map { String(format: "均分 %.1f · \(store.grades.count) 门", $0) }
-                            ?? (store.grades.isEmpty ? "登录教务查看" : "\(store.grades.count) 条成绩记录")
-                        SummaryTile(
-                            title: "加权平均绩点",
-                            value: store.grades.isEmpty ? "—" : String(format: "%.2f", store.gpa),
-                            caption: scoreCap,
-                            icon: "chart.bar.fill",
-                            color: Color.campusPurple
-                        )
-                    }
+                    HomeServiceLink(title: "慢呼吸减压", subtitle: "跟随光圈调节心率", icon: "wind", color: Color.campusSage, destination: BreathingSpaceView())
+                    HomeServiceLink(title: "情绪树洞", subtitle: "放飞烦恼 · 本机微记", icon: "paperplane.fill", color: Color.campusWarm, destination: MoodJournalView())
+                    HomeServiceLink(title: "白噪音与小憩", subtitle: "雨声海浪与远眺计时", icon: "headphones", color: Color.campusTeal, destination: MindfulFocusView())
+                    HomeServiceLink(title: "交大解忧签", subtitle: "校园暖心寄语收藏", icon: "sparkles", color: Color.campusPink, destination: CampusComfortNoteView())
                 }
-                .buttonStyle(.plain)
 
                 HStack {
                     SectionTitle(title: "校园服务", subtitle: "已接入的真实校园功能")
@@ -150,23 +144,38 @@ struct HomeView: View {
                     HomeServiceLink(title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, destination: AgendaView())
                     HomeServiceLink(title: "图书馆选座", subtitle: "平面图选座与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
                     HomeServiceLink(title: "思源学堂", subtitle: "作业 DDL 与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
-                    HomeServiceLink(title: "空闲教室", subtitle: "全天课表快照与直查", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
+                    HomeServiceLink(title: "空闲教室", subtitle: "全天课表快照与直查", icon: "building.2.fill", color: Color.campusCourseBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
                     HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
                     HomeServiceLink(title: "成绩与 GPA", subtitle: "平时/期末明细与均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
                     HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
                     HomeServiceLink(title: "校园卡", subtitle: "余额与近期流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                 }
 
-                SectionTitle(title: "心栖一隅 · 情绪舒缓", subtitle: "忙着赶路时，也记得抱抱当下的自己")
-
-                HomeHumanCareCard()
+                SectionTitle(title: "学业速览", subtitle: "绩点与自习教室")
 
                 LazyVGrid(columns: columns, spacing: 12) {
-                    HomeServiceLink(title: "慢呼吸减压", subtitle: "跟随光圈调节心率", icon: "wind", color: Color.campusSage, destination: BreathingSpaceView())
-                    HomeServiceLink(title: "情绪树洞", subtitle: "放飞烦恼 · 本机微记", icon: "paperplane.fill", color: Color.campusWarm, destination: MoodJournalView())
-                    HomeServiceLink(title: "白噪音与小憩", subtitle: "雨声海浪与远眺计时", icon: "headphones", color: Color.campusTeal, destination: MindfulFocusView())
-                    HomeServiceLink(title: "交大解忧签", subtitle: "校园暖心寄语收藏", icon: "sparkles", color: Color.campusPink, destination: CampusComfortNoteView())
+                    NavigationLink(destination: GradeView()) {
+                        let scoreCap = store.weightedAverageScore.map { String(format: "均分 %.1f · \(store.grades.count) 门", $0) }
+                            ?? (store.grades.isEmpty ? "登录教务查看" : "\(store.grades.count) 条成绩记录")
+                        SummaryTile(
+                            title: "加权平均绩点",
+                            value: store.grades.isEmpty ? "—" : String(format: "%.2f", store.gpa),
+                            caption: scoreCap,
+                            icon: "chart.bar.fill",
+                            color: Color.campusPurple
+                        )
+                    }
+                    NavigationLink(destination: EmptyClassroomView(roomStore: store.emptyRoom)) {
+                        SummaryTile(
+                            title: "空闲教室",
+                            value: "免登录速查",
+                            caption: "四校区全天节次与直查",
+                            icon: "building.2.fill",
+                            color: Color.campusTeal
+                        )
+                    }
                 }
+                .buttonStyle(.plain)
 
                 if let updated = store.lastUpdated {
                     Text("数据更新时间：\(updated.formatted(date: .omitted, time: .shortened)) · 会话自动保活已开启")
@@ -192,14 +201,25 @@ struct HomeView: View {
     }
 
     private var headerBar: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 5) {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(Date.now.formatted(.dateTime.month(.wide).day().weekday(.wide)))
                     .font(.subheadline)
                     .foregroundStyle(Color.campusMuted)
                 Text("交大校园助手")
                     .font(.system(size: 27, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.campusInk)
+                HStack(spacing: 6) {
+                    Image(systemName: theme.phase.symbol)
+                        .font(.caption.weight(.semibold))
+                    Text("\(theme.phase.title) · \(theme.phase.moodLine)")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(CampusTheme.accentColor(for: theme.phase))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(CampusTheme.glowColor(for: theme.phase).opacity(0.16), in: Capsule())
             }
             Spacer()
             Button {
@@ -209,7 +229,7 @@ struct HomeView: View {
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(Color.campusInk)
                     .padding(12)
-                    .background(Color.white, in: Circle())
+                    .background(Color.campusSurface, in: Circle())
             }
             .disabled(store.isLoading)
         }
@@ -217,6 +237,7 @@ struct HomeView: View {
 
     private func nextAgendaHeroCard(now: Date) -> some View {
         let cal = ExamCountdown.campusCalendar
+        let phase = DayPhase.current(at: now)
         let nowMinute = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
         let remaining = store.remainingAgendaItemsToday(now: now)
         let totalToday = store.agendaItems(on: now)
@@ -265,7 +286,7 @@ struct HomeView: View {
                         HStack(spacing: 8) {
                             Text(next.badgeLabel)
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Color.campusBlue)
+                                .foregroundStyle(CampusTheme.accentColor(for: phase))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(Color.white, in: Capsule())
@@ -326,12 +347,18 @@ struct HomeView: View {
                 }
                 .padding(20)
                 .background(
-                    LinearGradient(
-                        colors: [Color.campusBlue, Color(red: 0.34, green: 0.50, blue: 0.98)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: 26)
+                    ZStack(alignment: .bottomTrailing) {
+                        LinearGradient(
+                            colors: CampusTheme.heroColors(for: phase),
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Image(systemName: phase.symbol)
+                            .font(.system(size: 96, weight: .regular))
+                            .foregroundStyle(Color.white.opacity(0.10))
+                            .offset(x: 16, y: 20)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 26))
                 )
             }
             .buttonStyle(.plain)
@@ -478,7 +505,7 @@ struct ScheduleView: View {
                                         .foregroundStyle(isSelected ? Color.white : (isCurrent ? Color.campusBlue : Color.campusInk))
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 7)
-                                        .background(isSelected ? Color.campusBlue : Color.white, in: Capsule())
+                                        .background(isSelected ? Color.campusBlue : Color.campusSurface, in: Capsule())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -657,6 +684,7 @@ struct ToolsView: View {
 
 struct ProfileView: View {
     @EnvironmentObject private var store: CampusStore
+    @EnvironmentObject private var theme: ThemeStore
 
     var body: some View {
         ScrollView {
@@ -693,6 +721,8 @@ struct ProfileView: View {
                 .padding(.vertical, 28)
                 .campusCard()
 
+                AppearanceSettingsCard()
+
                 VStack(spacing: 0) {
                     ProfileRow(icon: "lock.shield.fill", title: "会话长效保活", detail: "钥匙串持久化 Cookie + CAS 自动续签")
                     Divider().padding(.leading, 56)
@@ -711,7 +741,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.3 · 开源校园工具箱", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.4 · 开源校园工具箱", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -725,6 +755,69 @@ struct ProfileView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("我的")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AppearanceSettingsCard: View {
+    @EnvironmentObject private var theme: ThemeStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: theme.phase.symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(CampusTheme.accentColor(for: theme.phase))
+                    .frame(width: 34, height: 34)
+                    .background(CampusTheme.glowColor(for: theme.phase).opacity(0.18), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("当前时段：\(theme.phase.title) · \(theme.phase.timeRangeText)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.campusInk)
+                    Text(theme.phase.moodLine)
+                        .font(.caption)
+                        .foregroundStyle(Color.campusMuted)
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 6) {
+                ForEach(DayPhase.allCases) { p in
+                    let isCurrent = (p == theme.phase)
+                    VStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(
+                                LinearGradient(
+                                    colors: CampusTheme.heroColors(for: p),
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(height: 18)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(isCurrent ? Color.campusInk : Color.clear, lineWidth: 1.5)
+                            )
+                        Text(p.title)
+                            .font(.system(size: 10, weight: isCurrent ? .bold : .regular))
+                            .foregroundStyle(isCurrent ? Color.campusInk : Color.campusMuted)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+
+            Picker("外观模式", selection: $theme.preference) {
+                ForEach(AppearancePreference.allCases) { pref in
+                    Text(pref.label).tag(pref)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Text(theme.appliedStyleDescription)
+                .font(.caption2)
+                .foregroundStyle(Color.campusMuted)
+        }
+        .padding(16)
+        .campusCard()
     }
 }
 
@@ -772,7 +865,7 @@ struct AboutView: View {
                     Text("西安交通大学校园工具箱 · iOS 原生版")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
-                    Text("0.3.3 · 全功能实用版")
+                    Text("0.3.4 · 全功能实用版")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.campusBlue)
                         .padding(.horizontal, 10)
@@ -981,8 +1074,8 @@ extension Int {
 
 extension View {
     func campusCard() -> some View {
-        self.background(Color.white, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.black.opacity(0.025), lineWidth: 1))
+        self.background(Color.campusSurface, in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.campusHairline, lineWidth: 1))
             .shadow(color: Color.black.opacity(0.035), radius: 12, y: 4)
     }
 }

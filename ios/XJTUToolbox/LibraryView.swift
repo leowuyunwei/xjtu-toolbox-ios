@@ -1354,7 +1354,7 @@ private struct LibraryPlanFullscreenView: View {
                     onBook: onBook
                 )
                 .padding(16)
-                .background(.white)
+                .background(Color.campusSurface)
             }
             .navigationTitle(areaName)
             .navigationBarTitleDisplayMode(.inline)
@@ -1546,7 +1546,7 @@ private struct LibraryQRScannerSheet: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .padding(10)
-                            .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                            .background(Color.campusSurface, in: RoundedRectangle(cornerRadius: 10))
                         Button("识别") {
                             if let parsed = LibrarySeatQr.parse(manualInput) {
                                 onDetected(parsed)
