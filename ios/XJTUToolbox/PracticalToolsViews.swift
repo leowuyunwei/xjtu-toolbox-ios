@@ -32,23 +32,29 @@ struct ExamScheduleView: View {
 
                 if !store.isAuthenticated {
                     LoginPrompt(title: "连接教务系统查看考试安排", detail: "自动拉取考场、考试时间、座位号与倒计时。", target: .jwxt)
-                } else if store.isLoading && store.exams.isEmpty {
-                    ProgressView("正在查询考试安排…").frame(maxWidth: .infinity).padding(24)
-                } else if store.exams.isEmpty {
-                    EmptyState(
-                        icon: "pencil.and.list.clipboard",
-                        title: "暂无已发布的考试安排",
-                        detail: "本学期考试场次公布后下拉刷新即可查看。"
-                    )
                 } else {
-                    ForEach(store.exams) { exam in
-                        ExamRowCard(exam: exam)
+                    if let examErr = store.examStatusMessage {
+                        InlineMessage(text: examErr, icon: "exclamationmark.triangle.fill")
+                    }
+                    if store.isLoading && store.exams.isEmpty {
+                        ProgressView("正在查询考试安排…").frame(maxWidth: .infinity).padding(24)
+                    } else if store.exams.isEmpty {
+                        EmptyState(
+                            icon: "pencil.and.list.clipboard",
+                            title: "暂无已发布的考试安排",
+                            detail: "本学期考试场次公布后下拉刷新即可查看。"
+                        )
+                    } else {
+                        ForEach(store.exams) { exam in
+                            ExamRowCard(exam: exam)
+                        }
                     }
                 }
             }
             .padding(20)
         }
         .refreshable { await store.refresh(force: true) }
+        .task { await store.refreshExamsIfNeeded() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("考试安排")
         .navigationBarTitleDisplayMode(.inline)
@@ -242,7 +248,12 @@ struct EmptyClassroomView: View {
         }
         .task {
             if roomStore.cdnRooms.isEmpty && roomStore.mode == .cdn {
-                await roomStore.loadCdnRooms(force: false)
+                await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: false)
+            }
+        }
+        .onChange(of: store.isAuthenticated) { _, authed in
+            if authed {
+                Task { await reloadRooms(for: roomStore.mode, force: false) }
             }
         }
         .background(Color.campusCanvas.ignoresSafeArea())
@@ -253,7 +264,7 @@ struct EmptyClassroomView: View {
     private func reloadRooms(for mode: EmptyRoomSourceMode, force: Bool) async {
         switch mode {
         case .cdn:
-            await roomStore.loadCdnRooms(force: force)
+            await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: force)
         case .direct:
             await roomStore.loadDirectRooms(using: store.api)
         }
@@ -266,7 +277,7 @@ struct EmptyClassroomView: View {
                     let active = roomStore.selectedDate == item.value
                     Button {
                         roomStore.selectedDate = item.value
-                        Task { await roomStore.loadCdnRooms(force: false) }
+                        Task { await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: false) }
                     } label: {
                         Text(item.label)
                             .font(.caption.weight(.semibold))
@@ -285,7 +296,7 @@ struct EmptyClassroomView: View {
                         let active = roomStore.selectedCampus == c
                         Button {
                             roomStore.selectCampus(c)
-                            Task { await roomStore.loadCdnRooms(force: false) }
+                            Task { await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: false) }
                         } label: {
                             Text(c)
                                 .font(.caption.weight(.semibold))
@@ -305,7 +316,7 @@ struct EmptyClassroomView: View {
                         let active = roomStore.selectedBuilding == b
                         Button {
                             roomStore.selectedBuilding = b
-                            Task { await roomStore.loadCdnRooms(force: false) }
+                            Task { await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: false) }
                         } label: {
                             Text(b)
                                 .font(.caption.weight(.medium))
@@ -368,21 +379,35 @@ struct EmptyClassroomView: View {
             if roomStore.isLoading { ProgressView().controlSize(.small) }
         }
 
-        if let err = roomStore.errorMessage {
-            InlineMessage(text: err, icon: "info.circle.fill")
-        }
-
-        if roomStore.isLoading && roomStore.cdnRooms.isEmpty {
-            ProgressView("正在加载空闲教室数据…").frame(maxWidth: .infinity).padding(24)
-        } else if roomStore.filteredCdnRooms.isEmpty && roomStore.errorMessage == nil {
-            EmptyState(
-                icon: "building.2",
-                title: "没有符合所选节次的空闲教室",
-                detail: "可减少选中的节次、切换相邻教学楼，或关闭「仅看选中节次全空」查看全楼状态。"
+        if roomStore.requiresLoginForFullDay {
+            LoginPrompt(
+                title: "登录教务查看全天教室",
+                detail: "登录后即可按教学楼查看全天 1–11 节空闲状态。",
+                target: .jwxt
             )
         } else {
-            ForEach(roomStore.filteredCdnRooms) { room in
-                CdnRoomCard(room: room, highlightedSections: roomStore.selectedSections)
+            if let err = roomStore.errorMessage {
+                InlineMessage(text: err, icon: "info.circle.fill")
+            }
+
+            if roomStore.isLoading && roomStore.cdnRooms.isEmpty {
+                let loadingText: String = {
+                    if let p = roomStore.fullDayProgress {
+                        return "正在查询 \(roomStore.selectedBuilding) 全天课表（\(p.done)/\(p.total)）…"
+                    }
+                    return "正在加载 \(roomStore.selectedBuilding) 教室状态…"
+                }()
+                ProgressView(loadingText).frame(maxWidth: .infinity).padding(24)
+            } else if roomStore.filteredCdnRooms.isEmpty && roomStore.errorMessage == nil {
+                EmptyState(
+                    icon: "building.2",
+                    title: "没有符合所选节次的空闲教室",
+                    detail: "可减少选中的节次、切换相邻教学楼，或关闭「仅看选中节次全空」查看全楼状态。"
+                )
+            } else {
+                ForEach(roomStore.filteredCdnRooms) { room in
+                    CdnRoomCard(room: room, highlightedSections: roomStore.selectedSections)
+                }
             }
         }
     }
@@ -392,6 +417,23 @@ struct EmptyClassroomView: View {
             if !store.isAuthenticated {
                 LoginPrompt(title: "登录教务实时查询", detail: "按校区、教学楼与节次查看空闲教室。", target: .jwxt)
             } else {
+                HStack {
+                    ForEach(roomStore.availableDates) { item in
+                        let active = roomStore.selectedDate == item.value
+                        Button {
+                            roomStore.selectedDate = item.value
+                            Task { await roomStore.loadDirectRooms(using: store.api) }
+                        } label: {
+                            Text(item.label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(active ? Color.white : Color.campusInk)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(active ? Color.campusBlue : Color.campusCanvas, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 if !roomStore.directCampuses.isEmpty {
                     HStack {
                         Text("校区").font(.caption.weight(.semibold)).foregroundStyle(Color.campusMuted)

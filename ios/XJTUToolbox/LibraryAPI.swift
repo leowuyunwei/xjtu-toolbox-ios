@@ -201,7 +201,9 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     override init() {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        let wv = WKWebView(frame: .zero, configuration: configuration)
+        wv.customUserAgent = CampusHTTPConstants.userAgent
+        webView = wv
         super.init()
         webView.navigationDelegate = self
     }
@@ -1128,6 +1130,7 @@ final class LibraryStore: ObservableObject {
     let api = LibraryAPI()
     var onRequestLogin: (() -> Void)?
     var onPersistCookies: (() async -> Void)?
+    var onAttemptSilentCasRenewal: (() async -> Bool)?
 
     @Published private(set) var campus: LibraryCampus
     @Published private(set) var homeCampus: LibraryCampus?
@@ -1272,10 +1275,22 @@ final class LibraryStore: ObservableObject {
         do {
             try await api.ensureLibraryPage(forceReload: force)
         } catch CampusAPIError.loginRequired {
-            isLoading = false
-            requiresLogin = true
-            errorMessage = "请先通过学校统一身份认证连接图书馆座位系统。"
-            return
+            if await onAttemptSilentCasRenewal?() == true {
+                api.invalidateSession(resetNetworkProbe: false)
+                do {
+                    try await api.ensureLibraryPage(forceReload: true)
+                } catch {
+                    isLoading = false
+                    requiresLogin = true
+                    errorMessage = "请先通过学校统一身份认证连接图书馆座位系统。"
+                    return
+                }
+            } else {
+                isLoading = false
+                requiresLogin = true
+                errorMessage = "请先通过学校统一身份认证连接图书馆座位系统。"
+                return
+            }
         } catch {
             isLoading = false
             errorMessage = error.localizedDescription

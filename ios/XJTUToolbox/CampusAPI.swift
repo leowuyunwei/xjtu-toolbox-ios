@@ -17,6 +17,12 @@ enum CampusAPIError: LocalizedError {
     }
 }
 
+enum SessionCheckResult: Equatable {
+    case valid
+    case loginRequired
+    case transientError(String)
+}
+
 struct TermScheduleMeta: Codable, Equatable {
     let termCode: String
     let startDate: String
@@ -37,8 +43,13 @@ struct DirectEmptyRoomRow: Identifiable, Equatable {
 @MainActor
 final class CampusAPI: NSObject, WKNavigationDelegate {
     let webView: WKWebView
+    private let httpCookieStorage: HTTPCookieStorage
+    private let redirectDelegate: CampusRedirectDelegate
+    private let httpSession: URLSession
+
     private let jwxtHome = URL(string: "https://jwxt.xjtu.edu.cn/jwapp/sys/homeapp/index.do")!
     private let jwxtBase = URL(string: "https://jwxt.xjtu.edu.cn")!
+
     private var pageWaiters: [CheckedContinuation<Void, Error>] = []
     private var isNavigatingToJwxt = false
     private var didRetryJwxtNavigation = false
@@ -47,6 +58,9 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
     private var navigationTimeoutTask: Task<Void, Never>?
 
     private var roleEnsuredStudent = false
+    private var cachedStudentRoleId: String?
+    private var subAppReadyAt: [String: Date] = [:]
+    private let subAppTTL: TimeInterval = 5 * 60
     private var cachedDirectCampusCodes: [(name: String, code: String)] = []
     private var cachedDirectBuildingCodes: [(name: String, code: String)] = []
 
@@ -54,9 +68,30 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         let configuration = WKWebViewConfiguration()
         // Share the same WebKit cookie store across login, JWXT, Library, and LMS.
         configuration.websiteDataStore = .default()
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        let wv = WKWebView(frame: .zero, configuration: configuration)
+        wv.customUserAgent = CampusHTTPConstants.userAgent
+        self.webView = wv
+
+        let storage = HTTPCookieStorage()
+        storage.cookieAcceptPolicy = .always
+        self.httpCookieStorage = storage
+        let delegate = CampusRedirectDelegate(cookieStorage: storage)
+        self.redirectDelegate = delegate
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.httpCookieStorage = storage
+        sessionConfig.httpShouldSetCookies = true
+        sessionConfig.httpCookieAcceptPolicy = .always
+        sessionConfig.httpAdditionalHeaders = ["User-Agent": CampusHTTPConstants.userAgent]
+        sessionConfig.timeoutIntervalForRequest = 20
+        sessionConfig.timeoutIntervalForResource = 30
+        self.httpSession = URLSession(configuration: sessionConfig, delegate: delegate, delegateQueue: nil)
+
         super.init()
         webView.navigationDelegate = self
+    }
+
+    private func jwxtURL(_ path: String) -> URL {
+        URL(string: "https://jwxt.xjtu.edu.cn\(path)")!
     }
 
     // MARK: - Persistent Cookie Management & Keep-Alive
@@ -65,12 +100,13 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         let store = webView.configuration.websiteDataStore.httpCookieStore
         let promoted = SessionCookieVault.promoteSessionCookies(webCookies)
         for cookie in promoted {
+            httpCookieStorage.setCookie(cookie)
             await withCheckedContinuation { continuation in
                 store.setCookie(cookie) { continuation.resume() }
             }
         }
+        resetSubAppCaches()
         hasLoadedJwxtPage = false
-        roleEnsuredStudent = false
         if isNavigatingToJwxt {
             webView.stopLoading()
             finishPageNavigation(.failure(CampusAPIError.loginRequired))
@@ -78,21 +114,50 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         await persistCookies()
     }
 
-    /// Reads all current WebKit cookies, promotes session-only campus cookies to persistent ones
-    /// so iOS WebKit does not discard `TGC` / `WEU` / `JSESSIONID` on background process suspension,
-    /// and saves the merged set into Keychain.
-    func persistCookies() async {
+    /// Merges cookies from Keychain and `WKHTTPCookieStore` into the native `URLSession` cookie jar.
+    func syncCookiesToHTTPStorage() async {
+        for cookie in SessionCookieVault.load() {
+            httpCookieStorage.setCookie(cookie)
+        }
         let store = webView.configuration.websiteDataStore.httpCookieStore
-        let allCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+        let wkCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             store.getAllCookies { continuation.resume(returning: $0) }
         }
-        let promoted = SessionCookieVault.promoteSessionCookies(allCookies)
-        for cookie in promoted {
+        for cookie in SessionCookieVault.promoteSessionCookies(wkCookies) {
+            httpCookieStorage.setCookie(cookie)
+        }
+    }
+
+    /// Writes any new cookies captured by native `URLSession` back to Keychain and `WKHTTPCookieStore`.
+    private func syncCookiesFromHTTPStorageToSystem() async {
+        let nativeCookies = SessionCookieVault.promoteSessionCookies(httpCookieStorage.cookies ?? [])
+        guard !nativeCookies.isEmpty else { return }
+        SessionCookieVault.save(nativeCookies)
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        for cookie in nativeCookies {
             await withCheckedContinuation { continuation in
                 store.setCookie(cookie) { continuation.resume() }
             }
         }
-        SessionCookieVault.save(allCookies)
+    }
+
+    /// Reads all current WebKit + native HTTP cookies, promotes session-only campus cookies to
+    /// 30-day rolling persistent cookies, and saves the merged set into Keychain.
+    func persistCookies() async {
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        let wkCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            store.getAllCookies { continuation.resume(returning: $0) }
+        }
+        let nativeCookies = httpCookieStorage.cookies ?? []
+        let combined = wkCookies + nativeCookies
+        let promoted = SessionCookieVault.promoteSessionCookies(combined)
+        for cookie in promoted {
+            httpCookieStorage.setCookie(cookie)
+            await withCheckedContinuation { continuation in
+                store.setCookie(cookie) { continuation.resume() }
+            }
+        }
+        SessionCookieVault.save(combined)
     }
 
     func restorePersistedCookies() async {
@@ -100,14 +165,13 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         guard !restored.isEmpty else { return }
         let store = webView.configuration.websiteDataStore.httpCookieStore
         for cookie in restored {
+            httpCookieStorage.setCookie(cookie)
             await withCheckedContinuation { continuation in
                 store.setCookie(cookie) { continuation.resume() }
             }
         }
     }
 
-    /// Ensures any cookies saved in Keychain are present in `WKHTTPCookieStore` without overwriting
-    /// newer cookies that WebKit already holds in memory.
     func restoreMissingCookiesIfNeeded() async {
         let saved = SessionCookieVault.load()
         guard !saved.isEmpty else { return }
@@ -116,15 +180,57 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
             store.getAllCookies { continuation.resume(returning: $0) }
         }
         let existingKeys = Set(existing.map { SessionCookieVault.cookieKey($0) })
-        for cookie in saved where !existingKeys.contains(SessionCookieVault.cookieKey(cookie)) {
-            await withCheckedContinuation { continuation in
-                store.setCookie(cookie) { continuation.resume() }
+        for cookie in saved {
+            httpCookieStorage.setCookie(cookie)
+            if !existingKeys.contains(SessionCookieVault.cookieKey(cookie)) {
+                await withCheckedContinuation { continuation in
+                    store.setCookie(cookie) { continuation.resume() }
+                }
             }
         }
     }
 
-    /// Silent heartbeat: restores evicted cookies if iOS recycled WebKit's network process,
-    /// touches JWXT (auto-renewing via CAS `TGC` if JWXT idled out), and saves updated cookies.
+    func clearAllSessionData() async {
+        CampusCredentialVault.clear()
+        SessionCookieVault.clear()
+        for cookie in httpCookieStorage.cookies ?? [] {
+            httpCookieStorage.deleteCookie(cookie)
+        }
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        let all: [HTTPCookie] = await withCheckedContinuation { continuation in
+            store.getAllCookies { continuation.resume(returning: $0) }
+        }
+        for cookie in all where SessionCookieVault.isCampusDomain(cookie.domain) {
+            await withCheckedContinuation { continuation in
+                store.delete(cookie) { continuation.resume() }
+            }
+        }
+        resetSubAppCaches()
+        cachedDirectCampusCodes = []
+        cachedDirectBuildingCodes = []
+        hasLoadedJwxtPage = false
+    }
+
+    private func resetSubAppCaches() {
+        roleEnsuredStudent = false
+        cachedStudentRoleId = nil
+        subAppReadyAt.removeAll()
+    }
+
+    /// Silent CAS renewal using Keychain-saved credentials (if enabled and not password-latched).
+    func attemptSilentCasRenewal() async -> Bool {
+        let renewed = await CasAuthClient.silentRenewJwxtSession()
+        if renewed {
+            await syncCookiesToHTTPStorage()
+            resetSubAppCaches()
+            hasLoadedJwxtPage = false
+            await persistCookies()
+        }
+        return renewed
+    }
+
+    /// Silent heartbeat: restores evicted cookies, touches JWXT (auto-renewing via TGC or Keychain
+    /// credentials if needed), and saves updated cookies.
     func keepAlive() async -> Bool {
         await restoreMissingCookiesIfNeeded()
         do {
@@ -136,17 +242,41 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         }
     }
 
-    func hasValidJwxtSession() async -> Bool {
+    /// Lightweight pure-native heartbeat for `BGAppRefreshTask` (no WKWebView touched).
+    func backgroundKeepAlive() async -> Bool {
+        for cookie in SessionCookieVault.load() {
+            httpCookieStorage.setCookie(cookie)
+        }
         do {
             _ = try await currentTerm()
-            await persistCookies()
+            let nativeCookies = SessionCookieVault.promoteSessionCookies(httpCookieStorage.cookies ?? [])
+            if !nativeCookies.isEmpty {
+                SessionCookieVault.save(nativeCookies)
+            }
             return true
         } catch {
             return false
         }
     }
 
-    // MARK: - Top-level JWXT + Silent CAS SSO Navigation
+    func checkSessionStatus() async -> SessionCheckResult {
+        await restoreMissingCookiesIfNeeded()
+        do {
+            _ = try await currentTerm()
+            await persistCookies()
+            return .valid
+        } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            return .loginRequired
+        } catch {
+            return .transientError(error.localizedDescription)
+        }
+    }
+
+    func hasValidJwxtSession() async -> Bool {
+        await checkSessionStatus() == .valid
+    }
+
+    // MARK: - Top-level JWXT WebView Fallback (for JS auto-submit CAS forms)
 
     private func ensureJwxtPage(forceReload: Bool = false) async throws {
         if !forceReload, hasLoadedJwxtPage, webView.url?.host == jwxtBase.host {
@@ -184,7 +314,6 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
             return
         }
 
-        // Landed on CAS login form -> TGC is missing or expired on the school server.
         if url.host == "login.xjtu.edu.cn" || url.path.contains("/cas/login") {
             hasLoadedJwxtPage = false
             finishPageNavigation(.failure(CampusAPIError.loginRequired))
@@ -192,7 +321,6 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         }
 
         if url.host == jwxtBase.host {
-            // Revisit entry once after ticket callback so JWXT finalizes its session cookie.
             if url.query?.contains("ticket=") == true, !didFollowTicketCleanNavigation {
                 didFollowTicketCleanNavigation = true
                 startJwxtNavigationLoad()
@@ -247,11 +375,67 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         waiters.forEach { $0.resume(with: result) }
     }
 
+    // MARK: - Wisedu Emap Sub-App Role & Session Initialization
+
+    private func ensureStudentRoleIfNeeded(force: Bool = false) async {
+        if !force, roleEnsuredStudent { return }
+        let userURL = jwxtURL("/jwapp/sys/homeapp/api/home/currentUser.do")
+        var getReq = URLRequest(url: userURL)
+        getReq.httpMethod = "GET"
+        getReq.setValue("application/json, text/javascript, */*; q=0.01", forHTTPHeaderField: "Accept")
+        getReq.setValue("https://jwxt.xjtu.edu.cn/jwapp/sys/homeapp/home/index.html?av=&contextPath=/jwapp", forHTTPHeaderField: "Referer")
+        guard let data = try? await send(getReq, expectJSON: true),
+              let root = try? object(data, label: "用户角色"),
+              let datas = root["datas"] as? [String: Any],
+              let groups = datas["userGroups"] as? [[String: Any]] else {
+            return
+        }
+        var currentRoleName: String?
+        var studentRoleId: String?
+        for item in groups {
+            let roleName = stringValue(item["roleName"])
+            let roleId = stringValue(item["roleId"])
+            let isCurrent = (item["currentRole"] as? Bool) == true
+                || stringValue(item["currentRole"])?.lowercased() == "true"
+            if isCurrent { currentRoleName = roleName }
+            if roleName == "学生" { studentRoleId = roleId }
+        }
+        cachedStudentRoleId = studentRoleId
+        if currentRoleName != "学生", let studentRoleId, !studentRoleId.isEmpty {
+            let switchURL = jwxtURL("/jwapp/sys/homeapp/api/home/changeAppRole.do")
+            _ = try? await send(formRequest(switchURL, fields: ["appRole": studentRoleId]), expectJSON: false)
+        }
+        roleEnsuredStudent = true
+    }
+
+    /// Initializes a Wisedu Emap sub-app (such as `cjcx`, `studentWdksapApp`, or `kxjas`) by ensuring
+    /// the student role and visiting `/*default/index.do` so the sub-app `_WEU` session is established.
+    private func enterSubApp(_ app: String, force: Bool = false) async throws {
+        if !force, let ts = subAppReadyAt[app], Date().timeIntervalSince(ts) < subAppTTL {
+            return
+        }
+        await ensureStudentRoleIfNeeded(force: force)
+        let appIndex = jwxtURL("/jwapp/sys/\(app)/*default/index.do")
+        if let roleId = cachedStudentRoleId, !roleId.isEmpty {
+            let setRoleURL = jwxtURL("/jwapp/sys/jwpubapp/pub/setJwCommonAppRole.do")
+            _ = try? await send(
+                formRequest(setRoleURL, fields: ["ROLEID": roleId], referer: appIndex.absoluteString),
+                expectJSON: false
+            )
+        }
+        var initReq = URLRequest(url: appIndex)
+        initReq.httpMethod = "GET"
+        initReq.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        initReq.setValue(jwxtHome.absoluteString, forHTTPHeaderField: "Referer")
+        _ = try await send(initReq, expectJSON: false)
+        subAppReadyAt[app] = Date()
+    }
+
     // MARK: - JWXT Academic Endpoints
 
     func currentTerm() async throws -> String {
-        let url = jwxtBase.appending(path: "/jwapp/sys/wdkb/modules/jshkcb/dqxnxq.do")
-        let data = try await send(formRequest(url, fields: [:]))
+        let url = jwxtURL("/jwapp/sys/wdkb/modules/jshkcb/dqxnxq.do")
+        let data = try await send(formRequest(url, fields: [:], referer: "https://jwxt.xjtu.edu.cn/jwapp/sys/wdkb/*default/index.do"))
         let root = try object(data, label: "当前学期")
         let rows = nestedObjects(root, keys: ["datas", "dqxnxq", "rows"])
         guard let code = stringValue(rows.first?["DM"]), !code.isEmpty else {
@@ -265,11 +449,11 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         guard parts.count == 3 else {
             throw CampusAPIError.invalidResponse("当前学期代码格式无法识别：\(term)")
         }
-        let url = jwxtBase.appending(path: "/jwapp/sys/wdkb/modules/jshkcb/cxjcs.do")
+        let url = jwxtURL("/jwapp/sys/wdkb/modules/jshkcb/cxjcs.do")
         let data = try await send(formRequest(url, fields: [
             "XN": "\(parts[0])-\(parts[1])",
             "XQ": String(parts[2])
-        ]))
+        ], referer: "https://jwxt.xjtu.edu.cn/jwapp/sys/wdkb/*default/index.do"))
         let root = try object(data, label: "学期起始日期")
         let rows = nestedObjects(root, keys: ["datas", "cxjcs", "rows"])
         guard let row = rows.first,
@@ -304,8 +488,12 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
     }
 
     func schedule(term: String) async throws -> [Course] {
-        let url = jwxtBase.appending(path: "/jwapp/sys/wdkb/modules/xskcb/xskcb.do")
-        let data = try await send(formRequest(url, fields: ["XNXQDM": term]))
+        let url = jwxtURL("/jwapp/sys/wdkb/modules/xskcb/xskcb.do")
+        let data = try await send(formRequest(
+            url,
+            fields: ["XNXQDM": term],
+            referer: "https://jwxt.xjtu.edu.cn/jwapp/sys/wdkb/*default/index.do"
+        ))
         let root = try object(data, label: "课表")
         let rows = nestedObjects(root, keys: ["datas", "xskcb", "rows"])
         return rows.compactMap { row in
@@ -334,48 +522,134 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
     }
 
     func exams(term: String) async throws -> [Exam] {
-        let url = jwxtBase.appending(path: "/jwapp/sys/studentWdksapApp/modules/wdksap/wdksap.do")
-        let data = try await send(formRequest(url, fields: [
-            "XNXQDM": term,
-            "*order": "-KSRQ,-KSSJMS"
-        ]))
-        let root = try object(data, label: "考试安排")
-        let rows = nestedObjects(root, keys: ["datas", "wdksap", "rows"])
-        return rows.compactMap { row in
+        try await enterSubApp("studentWdksapApp")
+        let rows: [[String: Any]]
+        do {
+            rows = try await fetchExamRows(term: term)
+        } catch CampusAPIError.authenticationFailure {
+            subAppReadyAt.removeValue(forKey: "studentWdksapApp")
+            roleEnsuredStudent = false
+            try await enterSubApp("studentWdksapApp", force: true)
+            rows = try await fetchExamRows(term: term)
+        }
+
+        let cal = ExamCountdown.campusCalendar
+        let today = cal.startOfDay(for: .now)
+        var effectiveRows = rows
+
+        // Fallback: if querying with `XNXQDM` yielded 0 rows, try without term filter and retain only
+        // matching-term or upcoming rows so past-semester exams never pollute the agenda.
+        if effectiveRows.isEmpty {
+            let unfiltered = (try? await fetchExamRows(term: nil)) ?? []
+            effectiveRows = unfiltered.filter { row in
+                let rowTerm = stringValue(row["XNXQDM"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !rowTerm.isEmpty && rowTerm == term { return true }
+                let rawDate = stringValue(row["KSRQ"]) ?? ""
+                let rawTime = stringValue(row["KSSJMS"]) ?? stringValue(row["KSSJ"]) ?? ""
+                if let d = ExamCountdown.parseDate(rawDate) ?? ExamCountdown.parseDate(rawTime) {
+                    return cal.startOfDay(for: d) >= today
+                }
+                return rowTerm.isEmpty
+            }
+        }
+
+        var seenKeys = Set<String>()
+        var parsed: [Exam] = []
+        for row in effectiveRows {
             let courseName = stringValue(row["KCM"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
                 ?? stringValue(row["KCMC"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
                 ?? stringValue(row["KCH"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            guard let courseName else { return nil }
+            guard let courseName else { continue }
+
             let rawDate = stringValue(row["KSRQ"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let examDate = rawDate.split(separator: " ").first.map(String.init) ?? rawDate
-            let rawTimeDesc = stringValue(row["KSSJMS"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            var cleanedTime = rawTimeDesc
-                .replacingOccurrences(of: examDate, with: "")
-                .replacingOccurrences(of: rawDate, with: "")
-                .trimmingCharacters(in: CharacterSet(charactersIn: "- "))
-            if cleanedTime.isEmpty { cleanedTime = rawTimeDesc }
-            return Exam(
+            let rawTimeDesc = stringValue(row["KSSJMS"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? stringValue(row["KSSJ"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? stringValue(row["KSSJ_DISPLAY"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? ""
+
+            let normalizedDate = ExamCountdown.extractNormalizedDateString(from: rawDate)
+                ?? ExamCountdown.extractNormalizedDateString(from: rawTimeDesc)
+                ?? (rawDate.split(separator: " ").first.map(String.init) ?? rawDate)
+
+            let cleanedTime = Self.cleanExamTime(rawTimeDesc: rawTimeDesc, rawDate: rawDate, normalizedDate: normalizedDate)
+            let location = stringValue(row["JASMC"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? stringValue(row["KSDD"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? stringValue(row["KCJSMC"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? ""
+            let seat = stringValue(row["ZWH"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? stringValue(row["KSZWH"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? ""
+            let rowTerm = stringValue(row["XNXQDM"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? term
+
+            let dedupKey = "\(courseName)_\(normalizedDate)_\(cleanedTime)"
+            if seenKeys.contains(dedupKey) { continue }
+            seenKeys.insert(dedupKey)
+
+            parsed.append(Exam(
                 courseName: courseName,
                 courseCode: stringValue(row["KCH"]) ?? "",
-                examDate: examDate,
+                examDate: normalizedDate,
                 examTime: cleanedTime,
-                location: stringValue(row["JASMC"]) ?? "",
-                seatNumber: stringValue(row["ZWH"]) ?? "",
-                termCode: term
-            )
+                location: location,
+                seatNumber: seat,
+                termCode: rowTerm
+            ))
         }
+        return parsed
+    }
+
+    private func fetchExamRows(term: String?) async throws -> [[String: Any]] {
+        let referer = "https://jwxt.xjtu.edu.cn/jwapp/sys/studentWdksapApp/*default/index.do"
+        let url = jwxtURL("/jwapp/sys/studentWdksapApp/modules/wdksap/wdksap.do")
+        var fields: [String: String] = [
+            "*order": "-KSRQ,-KSSJMS",
+            "pageSize": "100",
+            "pageNumber": "1"
+        ]
+        if let term, !term.isEmpty {
+            fields["XNXQDM"] = term
+        }
+        let data = try await send(formRequest(url, fields: fields, referer: referer))
+        let root = try object(data, label: "考试安排")
+        return nestedObjects(root, keys: ["datas", "wdksap", "rows"])
+    }
+
+    private static func cleanExamTime(rawTimeDesc: String, rawDate: String, normalizedDate: String) -> String {
+        guard !rawTimeDesc.isEmpty else { return "" }
+        // If there is an explicit HH:mm-HH:mm range inside KSSJMS, preserve it cleanly.
+        let rangePattern = #"(\d{1,2}[:：]\d{2}\s*[-~～—–至到]+\s*\d{1,2}[:：]\d{2})"#
+        if let regex = try? NSRegularExpression(pattern: rangePattern),
+           let match = regex.firstMatch(in: rawTimeDesc, range: NSRange(rawTimeDesc.startIndex..<rawTimeDesc.endIndex, in: rawTimeDesc)),
+           let r = Range(match.range(at: 1), in: rawTimeDesc) {
+            return String(rawTimeDesc[r])
+                .replacingOccurrences(of: "：", with: ":")
+                .replacingOccurrences(of: " ", with: "")
+        }
+        var cleaned = rawTimeDesc
+            .replacingOccurrences(of: normalizedDate, with: "")
+            .replacingOccurrences(of: rawDate, with: "")
+            .replacingOccurrences(of: #"\d{4}[-/\.年]\d{1,2}[-/\.月]\d{1,2}日?"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[（(]\s*(?:星期|周)[一二三四五六日天]\s*[）)]"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "- ()（）\t\n "))
+        if cleaned.isEmpty { cleaned = rawTimeDesc }
+        return cleaned
     }
 
     func grades() async throws -> [Grade] {
-        let url = jwxtBase.appending(path: "/jwapp/sys/cjcx/modules/cjcx/xscjcx.do")
-        let sessionURL = jwxtBase.appending(path: "/jwapp/sys/cjcx/*default/index.do")
+        try await enterSubApp("cjcx")
         do {
-            _ = try await send(URLRequest(url: sessionURL))
-        } catch CampusAPIError.loginRequired {
-            throw CampusAPIError.loginRequired
-        } catch {
-            // 教务偶尔会让初始化页返回非 JSON，但成绩查询接口本身仍可用。
+            return try await fetchAllGradePages()
+        } catch CampusAPIError.authenticationFailure {
+            roleEnsuredStudent = false
+            subAppReadyAt.removeValue(forKey: "cjcx")
+            try await enterSubApp("cjcx", force: true)
+            return try await fetchAllGradePages()
         }
+    }
+
+    private func fetchAllGradePages() async throws -> [Grade] {
+        let url = jwxtURL("/jwapp/sys/cjcx/modules/cjcx/xscjcx.do")
+        let referer = "https://jwxt.xjtu.edu.cn/jwapp/sys/cjcx/*default/index.do"
         let querySetting = #"[{"name":"SFYX","caption":"是否有效","linkOpt":"AND","builderList":"cbl_m_List","builder":"m_value_equal","value":"1","value_display":"是"}]"#
         var all: [Grade] = []
         var page = 1
@@ -386,7 +660,7 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
                 "querySetting": querySetting,
                 "pageSize": String(pageSize),
                 "pageNumber": String(page)
-            ]))
+            ], referer: referer))
             let root = try object(data, label: "成绩")
             guard stringValue(root["code"]) == "0" else {
                 throw CampusAPIError.service(stringValue(root["msg"]) ?? "教务系统成绩查询失败。")
@@ -435,45 +709,16 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         return all.sorted { $0.termCode > $1.termCode }
     }
 
-    // MARK: - Direct JWXT Empty Classroom Endpoints
-
-    private func ensureStudentRoleIfNeeded() async {
-        guard !roleEnsuredStudent else { return }
-        let userURL = jwxtBase.appending(path: "/jwapp/sys/homeapp/api/home/currentUser.do")
-        var getReq = URLRequest(url: userURL)
-        getReq.httpMethod = "GET"
-        getReq.setValue("application/json, text/javascript, */*; q=0.01", forHTTPHeaderField: "Accept")
-        guard let data = try? await send(getReq),
-              let root = try? object(data, label: "用户角色"),
-              let datas = root["datas"] as? [String: Any],
-              let groups = datas["userGroups"] as? [[String: Any]] else {
-            return
-        }
-        var currentRoleName: String?
-        var studentRoleId: String?
-        for item in groups {
-            let roleName = stringValue(item["roleName"])
-            let roleId = stringValue(item["roleId"])
-            let isCurrent = (item["currentRole"] as? Bool) == true
-                || stringValue(item["currentRole"])?.lowercased() == "true"
-            if isCurrent { currentRoleName = roleName }
-            if roleName == "学生" { studentRoleId = roleId }
-        }
-        if currentRoleName != "学生", let studentRoleId, !studentRoleId.isEmpty {
-            let switchURL = jwxtBase.appending(path: "/jwapp/sys/homeapp/api/home/changeAppRole.do")
-            _ = try? await send(formRequest(switchURL, fields: ["appRole": studentRoleId]))
-        }
-        roleEnsuredStudent = true
-    }
+    // MARK: - Direct JWXT Empty Classroom Endpoints (Single-Range & Full-Day 1..11 Matrix)
 
     func fetchDirectEmptyRoomCodes() async throws -> (campuses: [(name: String, code: String)], buildings: [(name: String, code: String)]) {
         if !cachedDirectCampusCodes.isEmpty, !cachedDirectBuildingCodes.isEmpty {
             return (cachedDirectCampusCodes, cachedDirectBuildingCodes)
         }
-        await ensureStudentRoleIfNeeded()
+        try await enterSubApp("kxjas")
         let referer = "https://jwxt.xjtu.edu.cn/jwapp/sys/kxjas/*default/index.do"
-        let campusURL = jwxtBase.appending(path: "/jwapp/code/83a986fc-e677-400e-99a4-c7bb39c2ca35.do")
-        let buildingURL = jwxtBase.appending(path: "/jwapp/code/551fbcc3-cf07-4566-af1e-fc7ce272ddc1.do")
+        let campusURL = jwxtURL("/jwapp/code/83a986fc-e677-400e-99a4-c7bb39c2ca35.do")
+        let buildingURL = jwxtURL("/jwapp/code/551fbcc3-cf07-4566-af1e-fc7ce272ddc1.do")
 
         let campusData = try await send(formRequest(campusURL, fields: [:], referer: referer))
         let buildingData = try await send(formRequest(buildingURL, fields: [:], referer: referer))
@@ -494,9 +739,9 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         startSection: Int,
         endSection: Int
     ) async throws -> [DirectEmptyRoomRow] {
-        await ensureStudentRoleIfNeeded()
+        try await enterSubApp("kxjas")
         let referer = "https://jwxt.xjtu.edu.cn/jwapp/sys/kxjas/*default/index.do"
-        let url = jwxtBase.appending(path: "/jwapp/sys/kxjas/modules/kxjscx/cxkxjs.do")
+        let url = jwxtURL("/jwapp/sys/kxjas/modules/kxjscx/cxkxjs.do")
         let data = try await send(formRequest(url, fields: [
             "XXXQDM": campusCode,
             "JXLDM": buildingCode,
@@ -524,6 +769,91 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         }.sorted { $0.name < $1.name }
     }
 
+    /// Mirrors Android `EmptyRoomDirectQuery.queryDay`: builds a complete 1..11 section status
+    /// matrix directly from JWXT `cxkxjs.do` when the public CDN daily snapshot is unavailable.
+    func queryFullDayEmptyRooms(
+        campusName: String,
+        buildingName: String,
+        date: String,
+        onProgress: ((Int, Int) -> Void)? = nil
+    ) async throws -> [EmptyRoomInfo] {
+        let codes = try await fetchDirectEmptyRoomCodes()
+        let strippedCampus = campusName.replacingOccurrences(of: "校区", with: "")
+        let campusCode = codes.campuses.first(where: { $0.name == campusName })?.code
+            ?? codes.campuses.first(where: { $0.name.contains(strippedCampus) || strippedCampus.contains($0.name) })?.code
+        guard let campusCode else {
+            throw CampusAPIError.service("教务系统未找到校区：\(campusName)")
+        }
+        let buildingCode = codes.buildings.first(where: { $0.name == buildingName })?.code
+            ?? codes.buildings.first(where: { $0.name.replacingOccurrences(of: " ", with: "") == buildingName.replacingOccurrences(of: " ", with: "") })?.code
+            ?? codes.buildings.first(where: { $0.name.contains(buildingName) || buildingName.contains($0.name) })?.code
+        guard let buildingCode else {
+            throw CampusAPIError.service("教务系统暂无该教学楼（\(buildingName)）的教室数据。")
+        }
+
+        // Step 1: startSection=0, endSection=0 returns all rooms in the building (default occupied = 1)
+        let allRows = try await queryDirectEmptyRooms(
+            campusCode: campusCode,
+            buildingCode: buildingCode,
+            date: date,
+            startSection: 0,
+            endSection: 0
+        )
+        var statusByRoom: [String: (seats: Int, status: [Int])] = [:]
+        for row in allRows {
+            statusByRoom[row.name] = (row.capacity, Array(repeating: 1, count: 11))
+        }
+
+        // Step 2: Query periods 1...11 in small concurrent batches of up to 3 using `async let`
+        let batches: [[Int]] = [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11]]
+        var completed = 0
+        for batch in batches {
+            let batchResults: [(Int, [DirectEmptyRoomRow])]
+            if batch.count == 3 {
+                async let r0 = queryDirectEmptyRooms(campusCode: campusCode, buildingCode: buildingCode, date: date, startSection: batch[0], endSection: batch[0])
+                async let r1 = queryDirectEmptyRooms(campusCode: campusCode, buildingCode: buildingCode, date: date, startSection: batch[1], endSection: batch[1])
+                async let r2 = queryDirectEmptyRooms(campusCode: campusCode, buildingCode: buildingCode, date: date, startSection: batch[2], endSection: batch[2])
+                batchResults = [
+                    (batch[0], try await r0),
+                    (batch[1], try await r1),
+                    (batch[2], try await r2)
+                ]
+            } else if batch.count == 2 {
+                async let r0 = queryDirectEmptyRooms(campusCode: campusCode, buildingCode: buildingCode, date: date, startSection: batch[0], endSection: batch[0])
+                async let r1 = queryDirectEmptyRooms(campusCode: campusCode, buildingCode: buildingCode, date: date, startSection: batch[1], endSection: batch[1])
+                batchResults = [
+                    (batch[0], try await r0),
+                    (batch[1], try await r1)
+                ]
+            } else {
+                var single: [(Int, [DirectEmptyRoomRow])] = []
+                for p in batch {
+                    let rows = try await queryDirectEmptyRooms(campusCode: campusCode, buildingCode: buildingCode, date: date, startSection: p, endSection: p)
+                    single.append((p, rows))
+                }
+                batchResults = single
+            }
+            for (period, freeRows) in batchResults {
+                for row in freeRows {
+                    if var existing = statusByRoom[row.name] {
+                        existing.status[period - 1] = 0
+                        statusByRoom[row.name] = existing
+                    } else {
+                        var arr = Array(repeating: 1, count: 11)
+                        arr[period - 1] = 0
+                        statusByRoom[row.name] = (row.capacity, arr)
+                    }
+                }
+                completed += 1
+            }
+            onProgress?(completed, 11)
+        }
+
+        return statusByRoom.map { name, info in
+            EmptyRoomInfo(name: name, building: buildingName, seats: info.seats, status: info.status)
+        }.sorted { $0.name < $1.name }
+    }
+
     private func parseJwxtCodeRows(_ root: [String: Any]) -> [(name: String, code: String)] {
         let rows = nestedObjects(root, keys: ["datas", "code", "rows"])
         var out: [(name: String, code: String)] = []
@@ -541,7 +871,7 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         return out
     }
 
-    // MARK: - Internal Transport & Re-Auth
+    // MARK: - Native HTTP Transport & Two-Tier Silent Re-Auth
 
     private static func weeksLabel(fromBitString bits: String?) -> String {
         guard let bits, !bits.isEmpty else { return "" }
@@ -575,91 +905,130 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         return request
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
-        try await ensureJwxtPage(forceReload: false)
+    private func send(_ request: URLRequest, expectJSON: Bool = true) async throws -> Data {
+        await syncCookiesToHTTPStorage()
         do {
-            return try await performFetch(request)
+            return try await performNativeHTTP(request, expectJSON: expectJSON)
         } catch let error as CampusAPIError {
             switch error {
             case .loginRequired, .authenticationFailure:
-                // Attempt silent CAS SSO renewal via top-level WebView navigation using TGC cookie!
-                hasLoadedJwxtPage = false
-                try await ensureJwxtPage(forceReload: true)
-                await persistCookies()
-                return try await performFetch(request)
-            case .service(let msg) where msg.contains("无法读取接口响应"):
-                // Cross-origin 302 to login.xjtu.edu.cn inside fetch() triggers CORS status 0 -> renew via top-level CAS SSO!
-                hasLoadedJwxtPage = false
-                try await ensureJwxtPage(forceReload: true)
-                await persistCookies()
-                return try await performFetch(request)
+                // Tier 1: Renew JWXT session via existing CAS TGC cookie (native + WebView fallback for JS form)
+                let tgcOK = await attemptTgcSsoRefresh()
+                if tgcOK {
+                    if let retryData = try? await performNativeHTTP(request, expectJSON: expectJSON) {
+                        return retryData
+                    }
+                }
+                // Tier 2: TGC itself expired on school server -> attempt silent native credential re-login
+                let credOK = await attemptSilentCasRenewal()
+                if credOK {
+                    return try await performNativeHTTP(request, expectJSON: expectJSON)
+                }
+                throw CampusAPIError.loginRequired
             default:
                 throw error
             }
         }
     }
 
-    private func performFetch(_ request: URLRequest) async throws -> Data {
-        do {
-            guard let url = request.url else {
-                throw CampusAPIError.invalidResponse("学校系统请求地址无效。")
+    private func attemptTgcSsoRefresh() async -> Bool {
+        var req = URLRequest(url: jwxtHome)
+        req.httpMethod = "GET"
+        req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        if let result = try? await executeNativeRequest(req) {
+            if result.finalURL.host?.lowercased() == jwxtBase.host,
+               !CasLoginPages.isAuthFailureResponse(result.body) {
+                resetSubAppCaches()
+                await syncCookiesFromHTTPStorageToSystem()
+                return true
             }
-            let method = request.httpMethod ?? "GET"
-            let body = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            let referrer = request.value(forHTTPHeaderField: "Referer") ?? jwxtHome.absoluteString
-            let headers = (request.allHTTPHeaderFields ?? [:]).filter { name, _ in
-                !["cookie", "referer", "origin", "host", "content-length"].contains(name.lowercased())
-            }
-            let result = try await webView.callAsyncJavaScript(
-                """
-                let options = { method, headers, credentials: 'include', cache: 'no-store' };
-                if (referrer) options.referrer = referrer;
-                if (method !== 'GET' && method !== 'HEAD') options.body = body;
-                try {
-                    const response = await fetch(url, options);
-                    return { status: response.status, url: response.url, body: await response.text(), error: '' };
-                } catch (error) {
-                    return { status: 0, url: location.href, body: '', error: String(error) };
+            // If CAS returned an intermediate non-login page (e.g., callbackAuthorize auto-submit form),
+            // let one more native GET or hidden WKWebView navigation complete the OAuth handshake.
+            if result.finalURL.host?.lowercased() == "login.xjtu.edu.cn",
+               !CasLoginPages.isAuthFailureResponse(result.body),
+               CasLoginPages.extractHiddenInput(result.body, name: "execution").isEmpty {
+                if let second = try? await executeNativeRequest(req),
+                   second.finalURL.host?.lowercased() == jwxtBase.host,
+                   !CasLoginPages.isAuthFailureResponse(second.body) {
+                    resetSubAppCaches()
+                    await syncCookiesFromHTTPStorageToSystem()
+                    return true
                 }
-                """,
-                arguments: [
-                    "url": url.absoluteString,
-                    "method": method,
-                    "headers": headers,
-                    "referrer": referrer,
-                    "body": body
-                ],
-                in: nil,
-                contentWorld: .page
-            )
-            guard let response = result as? [String: Any],
-                  let status = (response["status"] as? NSNumber)?.intValue,
-                  let responseURL = URL(string: response["url"] as? String ?? ""),
-                  let text = response["body"] as? String else {
-                throw CampusAPIError.invalidResponse("教务系统没有返回有效的页面数据。")
             }
-            if responseURL.host == "login.xjtu.edu.cn" {
-                throw CampusAPIError.authenticationFailure("教务接口 \(url.path) 被重定向到统一认证页面。")
+        }
+
+        // Last resort for TGC renewal: top-level WKWebView navigation handles JS redirects cleanly
+        do {
+            hasLoadedJwxtPage = false
+            try await ensureJwxtPage(forceReload: true)
+            await syncCookiesToHTTPStorage()
+            resetSubAppCaches()
+            await persistCookies()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func performNativeHTTP(_ request: URLRequest, expectJSON: Bool) async throws -> Data {
+        do {
+            let result = try await executeNativeRequest(request)
+            let path = request.url?.path ?? ""
+
+            if result.finalURL.host?.lowercased() == "login.xjtu.edu.cn"
+                || result.finalURL.path.contains("/cas/login") {
+                throw CampusAPIError.authenticationFailure("教务接口 \(path) 需要重新认证。")
             }
-            if status == 401 || status == 403 {
-                throw CampusAPIError.authenticationFailure("教务接口 \(url.path) 返回 HTTP \(status)。")
+            if result.statusCode == 401 || result.statusCode == 403 {
+                throw CampusAPIError.authenticationFailure("教务接口 \(path) 返回 HTTP \(result.statusCode)。")
             }
-            if status == 0 {
-                let detail = response["error"] as? String ?? "未知错误"
-                throw CampusAPIError.service("教务页面无法读取接口响应：\(detail)")
+            guard (200..<300).contains(result.statusCode) else {
+                throw CampusAPIError.service("学校系统暂时不可用（HTTP \(result.statusCode)）。")
             }
-            guard (200..<300).contains(status) else {
-                throw CampusAPIError.service("学校系统暂时不可用（HTTP \(status)）。")
+            if CasLoginPages.isAuthFailureResponse(result.body) {
+                throw CampusAPIError.authenticationFailure("教务会话已过期。")
             }
-            if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") {
-                throw CampusAPIError.authenticationFailure("教务接口 \(url.path) 返回了网页内容，未返回 JSON 数据。")
+            if expectJSON, result.body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") {
+                throw CampusAPIError.authenticationFailure("教务接口 \(path) 返回了网页内容。")
             }
-            return Data(text.utf8)
+            await syncCookiesFromHTTPStorageToSystem()
+            return result.data
         } catch let error as CampusAPIError {
             throw error
         } catch {
             throw CampusAPIError.service("连接学校系统失败：\(error.localizedDescription)")
         }
+    }
+
+    private func executeNativeRequest(_ original: URLRequest) async throws -> (data: Data, statusCode: Int, finalURL: URL, body: String) {
+        var req = original
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        if let url = req.url {
+            let matching = httpCookieStorage.cookies(for: url) ?? []
+            if !matching.isEmpty {
+                for (k, v) in HTTPCookie.requestHeaderFields(with: matching) {
+                    req.setValue(v, forHTTPHeaderField: k)
+                }
+            }
+        }
+        let (data, response) = try await httpSession.data(for: req)
+        let http = response as? HTTPURLResponse
+        let finalURL = http?.url ?? req.url ?? jwxtHome
+        if let http, let respURL = http.url {
+            var stringHeaders: [String: String] = [:]
+            for (k, v) in http.allHeaderFields {
+                if let ks = k as? String, let vs = v as? String {
+                    stringHeaders[ks] = vs
+                }
+            }
+            let received = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: respURL)
+            for cookie in SessionCookieVault.promoteSessionCookies(received) {
+                httpCookieStorage.setCookie(cookie)
+            }
+        }
+        let body = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        return (data, http?.statusCode ?? 200, finalURL, body)
     }
 
     private func object(_ data: Data, label: String) throws -> [String: Any] {
@@ -843,6 +1212,10 @@ enum SessionCookieVault {
             }
             return HTTPCookie(properties: properties)
         }
+    }
+
+    static func clear() {
+        SecItemDelete(baseQuery as CFDictionary)
     }
 
     private static func loadRawRecords() -> [[String: Any]] {

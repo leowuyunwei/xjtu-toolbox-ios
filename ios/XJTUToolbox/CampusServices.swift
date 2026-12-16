@@ -131,7 +131,7 @@ enum EmptyRoomSourceMode: String, CaseIterable, Identifiable {
     }
 }
 
-struct EmptyRoomInfo: Identifiable, Equatable {
+struct EmptyRoomInfo: Identifiable, Codable, Equatable {
     var id: String { "\(building)-\(name)" }
     let name: String
     let building: String
@@ -173,7 +173,7 @@ enum EmptyRoomCatalog {
         "创新港校区": [
             "1号巨构", "2号巨构", "3号巨构", "4号巨构", "5号巨构",
             "9号巨构", "18号巨构", "19号巨构", "20号巨构", "21号巨构",
-            "2号绿楔", "3号绿楔"
+            "图书馆", "2号绿楔", "3号绿楔", "主楼运动场", "工程博物馆-创新港"
         ],
         "曲江校区": ["西一楼", "西五楼", "西四楼", "西六楼"]
     ]
@@ -210,9 +210,13 @@ final class EmptyRoomStore: ObservableObject {
     @Published var directEndSection: Int
 
     @Published private(set) var isLoading = false
+    @Published private(set) var fullDayProgress: (done: Int, total: Int)?
+    @Published private(set) var requiresLoginForFullDay = false
     @Published var errorMessage: String?
 
     private var memoryCdnCache: [String: Data] = [:]
+    private var memoryDirectDayCache: [String: [EmptyRoomInfo]] = [:]
+    private var cdnUnavailableDates: Set<String> = []
 
     init() {
         let pair = XjtuBellTime.currentRecommendedPair()
@@ -259,51 +263,115 @@ final class EmptyRoomStore: ObservableObject {
         }
     }
 
-    func loadCdnRooms(force: Bool = false) async {
+    func loadCdnRooms(using api: CampusAPI, isAuthenticated: Bool, force: Bool = false) async {
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        requiresLoginForFullDay = false
+        fullDayProgress = nil
+        defer {
+            isLoading = false
+            fullDayProgress = nil
+        }
+
+        let targetCampus = selectedCampus
+        let targetBuilding = selectedBuilding
+        let targetDate = selectedDate
+        let directCacheKey = "\(targetCampus)|\(targetBuilding)|\(targetDate)"
+
+        if !force {
+            if let cached = memoryDirectDayCache[directCacheKey], !cached.isEmpty {
+                cdnRooms = cached
+                return
+            }
+            if let diskCached = readDirectDayCache(campus: targetCampus, building: targetBuilding, date: targetDate), !diskCached.isEmpty {
+                memoryDirectDayCache[directCacheKey] = diskCached
+                cdnRooms = diskCached
+                return
+            }
+        }
+
+        // 1. Try public daily CDN snapshot unless this date already returned 404 in the current session
+        if force || !cdnUnavailableDates.contains(targetDate) {
+            do {
+                let rawData = try await fetchCdnDayData(date: targetDate, force: force)
+                let parsed = try parseCdnRooms(from: rawData, campus: targetCampus, building: targetBuilding)
+                cdnUnavailableDates.remove(targetDate)
+                cdnRooms = parsed
+                return
+            } catch let err as CdnFetchError {
+                if case .notFound = err {
+                    cdnUnavailableDates.insert(targetDate)
+                }
+            } catch {
+                // Fall through to JWXT full-day timetable fallback
+            }
+        }
+
+        // 2. Fallback: build the full 1...11 section timetable directly from JWXT `cxkxjs.do`
+        let canTryJwxt = isAuthenticated || !SessionCookieVault.load().isEmpty || CampusCredentialVault.load() != nil
+        guard canTryJwxt else {
+            cdnRooms = []
+            requiresLoginForFullDay = true
+            return
+        }
 
         do {
-            let rawData = try await fetchCdnDayData(date: selectedDate, force: force)
-            guard let root = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
-                throw CampusAPIError.invalidResponse("空闲教室快照格式无法解析。")
+            let rooms = try await api.queryFullDayEmptyRooms(
+                campusName: targetCampus,
+                buildingName: targetBuilding,
+                date: targetDate
+            ) { [weak self] done, total in
+                self?.fullDayProgress = (done, total)
             }
-            guard let campusObj = root[selectedCampus] as? [String: Any] else {
-                cdnRooms = []
-                errorMessage = "当天暂无 \(selectedCampus) 的课表快照数据。"
-                return
+            cdnRooms = rooms
+            if !rooms.isEmpty {
+                memoryDirectDayCache[directCacheKey] = rooms
+                writeDirectDayCache(rooms, campus: targetCampus, building: targetBuilding, date: targetDate)
             }
-            guard let buildingObj = campusObj[selectedBuilding] as? [String: Any] else {
-                cdnRooms = []
-                errorMessage = "当前教学楼（\(selectedBuilding)）暂无教室排课记录。"
-                return
-            }
-            var parsed: [EmptyRoomInfo] = []
-            for (roomName, rawVal) in buildingObj {
-                let cleanName = roomName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if cleanName.isEmpty || cleanName == "null" { continue }
-                guard let dict = rawVal as? [String: Any],
-                      let rawStatus = dict["status"] as? [Any] else { continue }
-                let statusInts = rawStatus.map { item -> Int in
-                    if let n = item as? NSNumber { return n.intValue }
-                    if let s = item as? String, let i = Int(s) { return i }
-                    return 0
-                }
-                let seats = (dict["size"] as? NSNumber)?.intValue
-                    ?? (dict["size"] as? String).flatMap(Int.init) ?? 0
-                parsed.append(EmptyRoomInfo(
-                    name: cleanName,
-                    building: selectedBuilding,
-                    seats: seats,
-                    status: statusInts
-                ))
-            }
-            cdnRooms = parsed.sorted { $0.name < $1.name }
+            await api.persistCookies()
+        } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            cdnRooms = []
+            requiresLoginForFullDay = true
         } catch {
             cdnRooms = []
             errorMessage = error.localizedDescription
         }
+    }
+
+    private enum CdnFetchError: Error {
+        case notFound
+        case httpStatus(Int)
+    }
+
+    private func parseCdnRooms(from rawData: Data, campus: String, building: String) throws -> [EmptyRoomInfo] {
+        guard let root = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+            throw CampusAPIError.invalidResponse("空闲教室数据格式无法解析。")
+        }
+        guard let campusObj = root[campus] as? [String: Any],
+              let buildingObj = campusObj[building] as? [String: Any] else {
+            return []
+        }
+        var parsed: [EmptyRoomInfo] = []
+        for (roomName, rawVal) in buildingObj {
+            let cleanName = roomName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleanName.isEmpty || cleanName == "null" { continue }
+            guard let dict = rawVal as? [String: Any],
+                  let rawStatus = dict["status"] as? [Any] else { continue }
+            let statusInts = rawStatus.map { item -> Int in
+                if let n = item as? NSNumber { return n.intValue }
+                if let s = item as? String, let i = Int(s) { return i }
+                return 0
+            }
+            let seats = (dict["size"] as? NSNumber)?.intValue
+                ?? (dict["size"] as? String).flatMap(Int.init) ?? 0
+            parsed.append(EmptyRoomInfo(
+                name: cleanName,
+                building: building,
+                seats: seats,
+                status: statusInts
+            ))
+        }
+        return parsed.sorted { $0.name < $1.name }
     }
 
     func loadDirectRooms(using api: CampusAPI) async {
@@ -362,19 +430,15 @@ final class EmptyRoomStore: ObservableObject {
         guard let url = comps.url else {
             throw CampusAPIError.invalidResponse("空闲教室数据源地址无效。")
         }
-        var req = URLRequest(url: url, timeoutInterval: 15)
+        var req = URLRequest(url: url, timeoutInterval: 6)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: req)
         if let http = response as? HTTPURLResponse {
             if http.statusCode == 404 {
-                let today = XjtuBellTime.campusTodayString()
-                let hint = date > today
-                    ? "明天的数据通常在每日中午之后生成，可稍后再试或切换「教务直查」。"
-                    : "今日课表快照暂未生成，可切换顶部「教务直查」实时查询。"
-                throw CampusAPIError.service(hint)
+                throw CdnFetchError.notFound
             }
             guard (200..<300).contains(http.statusCode) else {
-                throw CampusAPIError.service("空闲教室快照服务返回 HTTP \(http.statusCode)。")
+                throw CdnFetchError.httpStatus(http.statusCode)
             }
         }
         memoryCdnCache[date] = data
@@ -390,6 +454,32 @@ final class EmptyRoomStore: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let safe = date.replacingOccurrences(of: "/", with: "-")
         return dir.appendingPathComponent("rooms-\(safe).json")
+    }
+
+    private func directDayCacheURL(campus: String, building: String, date: String) -> URL? {
+        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let dir = base.appendingPathComponent("empty-room-direct-day", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let raw = "\(campus)_\(building)_\(date)"
+        let safe = raw.replacingOccurrences(of: "/", with: "-")
+        return dir.appendingPathComponent("\(safe).json")
+    }
+
+    private func readDirectDayCache(campus: String, building: String, date: String) -> [EmptyRoomInfo]? {
+        guard let url = directDayCacheURL(campus: campus, building: building, date: date),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let modified = attrs[.modificationDate] as? Date,
+              Date().timeIntervalSince(modified) < 6 * 3600,
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return try? JSONDecoder().decode([EmptyRoomInfo].self, from: data)
+    }
+
+    private func writeDirectDayCache(_ rooms: [EmptyRoomInfo], campus: String, building: String, date: String) {
+        guard let url = directDayCacheURL(campus: campus, building: building, date: date),
+              let data = try? JSONEncoder().encode(rooms) else { return }
+        try? data.write(to: url, options: .atomic)
     }
 }
 
@@ -861,7 +951,9 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
     override init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
-        webView = WKWebView(frame: .zero, configuration: config)
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.customUserAgent = CampusHTTPConstants.userAgent
+        webView = wv
         super.init()
         webView.navigationDelegate = self
     }
@@ -1305,6 +1397,7 @@ final class LmsStore: ObservableObject {
     let api = LmsAPI()
     var onRequestLogin: (() -> Void)?
     var onPersistCookies: (() async -> Void)?
+    var onAttemptSilentCasRenewal: (() async -> Bool)?
 
     private static let todosCacheKey = "campus.lms.todos.v1"
     private static let coursesCacheKey = "campus.lms.courses.v1"
@@ -1332,7 +1425,7 @@ final class LmsStore: ObservableObject {
     func refreshTodosSilently() async {
         guard !isLoading else { return }
         do {
-            let fetchedCourses = try await api.fetchCourses()
+            let fetchedCourses = try await fetchCoursesWithSilentRenewal()
             courses = fetchedCourses
             isAuthenticated = true
             let merged = await collectMergedPendingDDLs(courses: fetchedCourses)
@@ -1341,6 +1434,18 @@ final class LmsStore: ObservableObject {
             await onPersistCookies?()
         } catch {
             // Silent background sync on Home — do not surface an intrusive alert
+        }
+    }
+
+    private func fetchCoursesWithSilentRenewal() async throws -> [LmsCourseItem] {
+        do {
+            return try await api.fetchCourses()
+        } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            if await onAttemptSilentCasRenewal?() == true {
+                api.resetNavigationState()
+                return try await api.fetchCourses()
+            }
+            throw CampusAPIError.loginRequired
         }
     }
 
@@ -1365,7 +1470,7 @@ final class LmsStore: ObservableObject {
 
         do {
             // 1. Courses endpoint is the authoritative LMS authentication probe.
-            let fetchedCourses = try await api.fetchCourses()
+            let fetchedCourses = try await fetchCoursesWithSilentRenewal()
             courses = fetchedCourses
             isAuthenticated = true
             saveCache()

@@ -684,6 +684,7 @@ struct ToolsView: View {
 struct ProfileView: View {
     @EnvironmentObject private var store: CampusStore
     @EnvironmentObject private var theme: ThemeStore
+    @State private var showLogoutConfirm = false
 
     var body: some View {
         ScrollView {
@@ -696,16 +697,34 @@ struct ProfileView: View {
                     Text(store.isAuthenticated ? "校园账号已登录" : "尚未登录校园账号")
                         .font(.title2.bold())
                         .foregroundStyle(Color.campusInk)
-                    Text(store.isAuthenticated ? "西安交通大学统一身份认证" : "登录后同步你的校园数据")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.campusMuted)
-                    Button { store.loginRequest = .jwxt } label: {
-                        Label(store.isAuthenticated ? "重新登录" : "登录校园账号", systemImage: "person.badge.key.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 12)
-                            .background(Color.campusBlue, in: Capsule())
+                    if let acct = store.savedAccountName, !acct.isEmpty {
+                        Text(store.hasAutoReloginEnabled ? "\(acct) · 长期登录已开启" : acct)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.campusMuted)
+                    } else {
+                        Text(store.isAuthenticated ? "西安交通大学统一身份认证" : "登录后同步你的校园数据")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.campusMuted)
+                    }
+                    HStack(spacing: 10) {
+                        Button { store.loginRequest = .jwxt } label: {
+                            Label(store.isAuthenticated ? "切换或重登" : "登录校园账号", systemImage: "person.badge.key.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 12)
+                                .background(Color.campusBlue, in: Capsule())
+                        }
+                        if store.isAuthenticated || store.savedAccountName != nil {
+                            Button { showLogoutConfirm = true } label: {
+                                Text("退出登录")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.campusPink)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                    .background(Color.campusPink.opacity(0.10), in: Capsule())
+                            }
+                        }
                     }
                     Button { store.loginRequest = .campusCard } label: {
                         Label(store.isCardPortalConnected ? "继续查看校园卡" : "打开校园卡", systemImage: "creditcard")
@@ -738,7 +757,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.5", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.6", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -752,6 +771,14 @@ struct ProfileView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("我的")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("退出登录", isPresented: $showLogoutConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("退出并清除登录信息", role: .destructive) {
+                Task { await store.logout() }
+            }
+        } message: {
+            Text("将清除本机保存的统一身份认证登录状态与缓存数据。")
+        }
     }
 }
 
@@ -835,7 +862,7 @@ struct AboutView: View {
                     Text("西安交通大学校园助手")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
-                    Text("v0.3.5")
+                    Text("v0.3.6")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.campusBlue)
                         .padding(.horizontal, 10)

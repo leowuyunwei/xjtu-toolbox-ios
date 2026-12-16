@@ -1,12 +1,20 @@
 import SwiftUI
 import WebKit
 
+private enum LoginEntryMode: String, CaseIterable, Identifiable {
+    case quick = "快捷登录"
+    case web = "网页登录"
+
+    var id: String { rawValue }
+}
+
 struct CampusLoginSheet: View {
     let initialTarget: LoginTarget
     let onComplete: (LoginTarget, [HTTPCookie], String?) -> Void
     @EnvironmentObject private var store: CampusStore
     @Environment(\.dismiss) private var dismiss
     @State private var target: LoginTarget
+    @State private var entryMode: LoginEntryMode
     @State private var isFinishing = false
     @State private var cardPortalReady = false
 
@@ -14,6 +22,7 @@ struct CampusLoginSheet: View {
         self.initialTarget = initialTarget
         self.onComplete = onComplete
         _target = State(initialValue: initialTarget)
+        _entryMode = State(initialValue: initialTarget == .campusCard ? .web : .quick)
     }
 
     private var sheetTitle: String {
@@ -41,37 +50,62 @@ struct CampusLoginSheet: View {
                         Text("校园卡").tag(LoginTarget.campusCard)
                     }
                     .pickerStyle(.segmented)
-                    .onChange(of: target) { _, _ in
+                    .onChange(of: target) { _, newTarget in
                         isFinishing = false
                         cardPortalReady = false
+                        if newTarget == .campusCard {
+                            entryMode = .web
+                        }
+                    }
+
+                    if target != .campusCard {
+                        Picker("登录方式", selection: $entryMode) {
+                            ForEach(LoginEntryMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
                     }
                 }
                 .padding(16)
 
-                CampusAuthWebView(target: target, prefersWebVPN: store.library.api.prefersWebVPN) { cookies, ticket in
-                    guard !isFinishing else { return }
-                    isFinishing = true
-                    onComplete(target, cookies, ticket)
-                    if target == .campusCard {
-                        isFinishing = false
-                        cardPortalReady = true
-                    }
-                }
-                .id(target)
-                .overlay {
-                    if isFinishing && target != .campusCard {
-                        ProgressView("正在进入…")
-                            .padding(18)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                    } else if cardPortalReady && target == .campusCard {
-                        VStack(spacing: 7) {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.campusGreen)
-                            Text("已进入校园卡页面").font(.caption.weight(.semibold))
-                            Text("余额与近期消费账单显示在下方").font(.caption2).foregroundStyle(Color.campusMuted)
+                if target != .campusCard && entryMode == .quick {
+                    QuickCasLoginView(
+                        onSuccess: { cookies in
+                            guard !isFinishing else { return }
+                            isFinishing = true
+                            onComplete(target, cookies, nil)
+                        },
+                        onSwitchToWeb: {
+                            entryMode = .web
                         }
-                        .padding(13).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .allowsHitTesting(false)
+                    )
+                } else {
+                    CampusAuthWebView(target: target, prefersWebVPN: store.library.api.prefersWebVPN) { cookies, ticket in
+                        guard !isFinishing else { return }
+                        isFinishing = true
+                        onComplete(target, cookies, ticket)
+                        if target == .campusCard {
+                            isFinishing = false
+                            cardPortalReady = true
+                        }
+                    }
+                    .id(target)
+                    .overlay {
+                        if isFinishing && target != .campusCard {
+                            ProgressView("正在进入…")
+                                .padding(18)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                        } else if cardPortalReady && target == .campusCard {
+                            VStack(spacing: 7) {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.campusGreen)
+                                Text("已进入校园卡页面").font(.caption.weight(.semibold))
+                                Text("余额与近期消费账单显示在下方").font(.caption2).foregroundStyle(Color.campusMuted)
+                            }
+                            .padding(13).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .allowsHitTesting(false)
+                        }
                     }
                 }
             }
@@ -87,6 +121,347 @@ struct CampusLoginSheet: View {
     }
 }
 
+// MARK: - Native Quick CAS Login (Supports Trusted Device MFA & Long-Term Keep-Alive)
+
+private struct QuickCasLoginView: View {
+    let onSuccess: ([HTTPCookie]) -> Void
+    let onSwitchToWeb: () -> Void
+
+    @State private var authClient: CasAuthClient?
+    @State private var username: String = CampusCredentialVault.load()?.username ?? ""
+    @State private var password: String = ""
+    @State private var keepSignedIn: Bool = CampusCredentialVault.load()?.autoReloginEnabled ?? true
+    @State private var selectedAccountType: String = CampusCredentialVault.load()?.accountType ?? "undergraduate"
+
+    @State private var isSubmitting = false
+    @State private var errorMessage: String?
+    @State private var suggestWebLogin = false
+
+    @State private var mfaContext: CasMFAContext?
+    @State private var smsCode: String = ""
+    @State private var smsCooldown: Int = 0
+    @State private var smsStatusNote: String?
+    @State private var accountChoices: [CasAccountChoice] = []
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if !accountChoices.isEmpty {
+                    accountChoiceSection
+                } else if mfaContext != nil {
+                    mfaVerifySection
+                } else {
+                    credentialsSection
+                }
+
+                if let err = errorMessage {
+                    InlineMessage(text: err, icon: "exclamationmark.triangle.fill")
+                }
+
+                if suggestWebLogin {
+                    Button {
+                        onSwitchToWeb()
+                    } label: {
+                        HStack {
+                            Image(systemName: "safari")
+                            Text("切换到网页登录")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.campusBlue)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.campusBlue.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+                    }
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private var credentialsSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("学号 / 工号 / 手机号")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.campusMuted)
+                TextField("请输入统一身份认证账号", text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.asciiCapable)
+                    .padding(13)
+                    .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("密码")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.campusMuted)
+                SecureField("请输入统一身份认证密码", text: $password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(13)
+                    .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            Toggle(isOn: $keepSignedIn) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("长期保持登录状态")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.campusInk)
+                    Text("开启后仅在本机安全保存凭据，会话到期时自动续期。")
+                        .font(.caption2)
+                        .foregroundStyle(Color.campusMuted)
+                }
+            }
+            .tint(Color.campusBlue)
+            .padding(.top, 4)
+
+            Button {
+                Task { await performLogin() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSubmitting {
+                        ProgressView().tint(Color.white).controlSize(.small)
+                    }
+                    Text(isSubmitting ? "正在登录…" : "登录")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(
+                    (username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || isSubmitting)
+                        ? Color.campusBlue.opacity(0.45)
+                        : Color.campusBlue,
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+            }
+            .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || isSubmitting)
+        }
+        .padding(18)
+        .campusCard()
+    }
+
+    private var mfaVerifySection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.campusBlue)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("安全验证")
+                        .font(.headline)
+                        .foregroundStyle(Color.campusInk)
+                    Text(mfaContext?.maskedPhone.map { "验证码将发送至 \($0)" } ?? "请完成手机短信验证，完成后将信任本机。")
+                        .font(.caption)
+                        .foregroundStyle(Color.campusMuted)
+                }
+            }
+
+            HStack(spacing: 10) {
+                TextField("请输入短信验证码", text: $smsCode)
+                    .keyboardType(.numberPad)
+                    .padding(13)
+                    .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
+
+                Button {
+                    Task { await sendSms() }
+                } label: {
+                    Text(smsCooldown > 0 ? "\(smsCooldown)s" : "发送验证码")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.campusBlue)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 13)
+                        .background(Color.campusBlue.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .disabled(smsCooldown > 0 || isSubmitting)
+            }
+
+            if let note = smsStatusNote {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(Color.campusGreen)
+            }
+
+            Button {
+                Task { await verifySms() }
+            } label: {
+                HStack(spacing: 8) {
+                    if isSubmitting {
+                        ProgressView().tint(Color.white).controlSize(.small)
+                    }
+                    Text(isSubmitting ? "正在验证…" : "确认并信任此设备")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(Color.campusBlue, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .disabled(smsCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
+
+            Button("返回账号密码") {
+                mfaContext = nil
+                smsCode = ""
+                smsStatusNote = nil
+                errorMessage = nil
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Color.campusMuted)
+            .frame(maxWidth: .infinity)
+        }
+        .padding(18)
+        .campusCard()
+    }
+
+    private var accountChoiceSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("选择登录身份")
+                .font(.headline)
+                .foregroundStyle(Color.campusInk)
+            Text("检测到当前账号包含多个校园身份，请选择本次使用的身份。")
+                .font(.caption)
+                .foregroundStyle(Color.campusMuted)
+
+            ForEach(accountChoices) { choice in
+                Button {
+                    Task { await selectAccount(choice) }
+                } label: {
+                    HStack {
+                        Text(choice.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.campusInk)
+                        Spacer()
+                        if isSubmitting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                    }
+                    .padding(14)
+                    .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .disabled(isSubmitting)
+            }
+        }
+        .padding(18)
+        .campusCard()
+    }
+
+    // MARK: - Actions
+
+    private func performLogin() async {
+        isSubmitting = true
+        errorMessage = nil
+        suggestWebLogin = false
+        defer { isSubmitting = false }
+
+        let client = CasAuthClient()
+        authClient = client
+        let result = await client.startLogin(
+            username: username,
+            password: password,
+            accountType: selectedAccountType,
+            silent: false
+        )
+        await handleStepResult(result)
+    }
+
+    private func sendSms() async {
+        guard var ctx = mfaContext, let client = authClient else { return }
+        errorMessage = nil
+        do {
+            let phone = try await client.sendSmsCode(context: &ctx)
+            mfaContext = ctx
+            smsStatusNote = "验证码已发送至 \(phone)"
+            startCooldown()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func verifySms() async {
+        guard var ctx = mfaContext, let client = authClient else { return }
+        isSubmitting = true
+        errorMessage = nil
+        defer { isSubmitting = false }
+
+        let result = await client.submitSmsCode(smsCode, context: &ctx, trustAgent: true)
+        mfaContext = ctx
+        await handleStepResult(result)
+    }
+
+    private func selectAccount(_ choice: CasAccountChoice) async {
+        guard let client = authClient else { return }
+        isSubmitting = true
+        errorMessage = nil
+        defer { isSubmitting = false }
+
+        selectedAccountType = choice.name.contains("研究") ? "postgraduate" : "undergraduate"
+        let result = await client.submitAccountChoice(label: choice.label, trustAgent: true)
+        await handleStepResult(result)
+    }
+
+    private func handleStepResult(_ result: CasAuthStepResult) async {
+        switch result {
+        case .success(let cookies):
+            let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            if keepSignedIn, !cleanUser.isEmpty, !password.isEmpty {
+                let fp = CampusCredentialVault.stableFpVisitorId(for: cleanUser)
+                let existing = CampusCredentialVault.load()
+                let saved = SavedCampusAccount(
+                    username: cleanUser,
+                    password: password,
+                    accountType: selectedAccountType,
+                    autoReloginEnabled: true,
+                    fpVisitorId: fp,
+                    cachedRsaPublicKey: existing?.cachedRsaPublicKey,
+                    rsaKeySavedAt: existing?.rsaKeySavedAt,
+                    passwordInvalidated: false
+                )
+                CampusCredentialVault.save(saved)
+            } else {
+                CampusCredentialVault.clear()
+            }
+            onSuccess(cookies)
+
+        case .requireMFA(let ctx):
+            mfaContext = ctx
+            smsCode = ""
+            if ctx.flow == .mfaDetect {
+                await sendSms()
+            } else {
+                smsStatusNote = ctx.maskedPhone.map { "验证码已发送至 \($0)，若未收到可点击发送重试" }
+            }
+
+        case .requireAccountChoice(let choices):
+            accountChoices = choices
+
+        case .requireCaptcha:
+            errorMessage = "当前需要完成图形验证码验证，请切换到网页登录。"
+            suggestWebLogin = true
+
+        case .failure(let message, _):
+            errorMessage = message
+            suggestWebLogin = true
+        }
+    }
+
+    private func startCooldown() {
+        smsCooldown = 60
+        Task {
+            while smsCooldown > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if smsCooldown > 0 { smsCooldown -= 1 }
+            }
+        }
+    }
+}
+
+// MARK: - Official Webpage Login Fallback
+
 private struct CampusAuthWebView: UIViewRepresentable {
     let target: LoginTarget
     let prefersWebVPN: Bool
@@ -98,6 +473,7 @@ private struct CampusAuthWebView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.customUserAgent = CampusHTTPConstants.userAgent
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         context.coordinator.startInitialLoad(in: webView)
@@ -230,7 +606,6 @@ private struct CampusAuthWebView: UIViewRepresentable {
                     }
                     return
                 }
-                // Verify real authenticated LMS API access before closing the login sheet.
                 Task { @MainActor [weak self, weak webView] in
                     guard let self, let webView, !self.didComplete else { return }
                     let ok = (try? await webView.callAsyncJavaScript(

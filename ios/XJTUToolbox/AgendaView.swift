@@ -55,6 +55,7 @@ struct AgendaView: View {
             .padding(20)
         }
         .refreshable { await store.refresh(force: true) }
+        .task { await store.refreshExamsIfNeeded() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("我的日程")
         .navigationBarTitleDisplayMode(.inline)
@@ -90,6 +91,43 @@ struct AgendaView: View {
     private var dayAgendaSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             daySummaryCard
+            if let upcoming = store.upcomingExam,
+               let examDate = ExamCountdown.examDate(for: upcoming.exam) {
+                let isAlreadyOnExamDay = CampusStore.campusDateString(from: selectedDate) == CampusStore.campusDateString(from: examDate)
+                if !isAlreadyOnExamDay {
+                    Button {
+                        selectedDate = examDate
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "pencil.and.list.clipboard")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.campusPink)
+                                .frame(width: 28, height: 28)
+                                .background(Color.campusPink.opacity(0.12), in: Circle())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("最近考试 · \(upcoming.exam.courseName)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.campusInk)
+                                    .lineLimit(1)
+                                Text("\(upcoming.exam.examDate.isEmpty ? CampusStore.campusDateString(from: examDate) : upcoming.exam.examDate) · \(upcoming.label)")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.campusMuted)
+                            }
+                            Spacer()
+                            Text("查看当日")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.campusPink)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.campusPink.opacity(0.75))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .campusCard()
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             weekStripCard
             dayTimelineList
         }
@@ -299,6 +337,7 @@ struct AgendaView: View {
 
     private var upcomingOverviewSection: some View {
         let groups = store.upcomingAgendaGroups(daysAhead: 14)
+        let undatedExams = store.exams.filter { ExamCountdown.examDate(for: $0) == nil }
         return VStack(alignment: .leading, spacing: 18) {
             HStack {
                 SectionTitle(
@@ -318,7 +357,7 @@ struct AgendaView: View {
                 }
             }
 
-            if groups.isEmpty {
+            if groups.isEmpty && undatedExams.isEmpty {
                 EmptyState(
                     icon: "calendar",
                     title: "近期暂无日程",
@@ -351,6 +390,41 @@ struct AgendaView: View {
                                 item: item,
                                 onEditCustom: { ev in editingEvent = ev },
                                 onDeleteCustom: { id in store.deleteCustomEvent(id: id) }
+                            )
+                        }
+                    }
+                }
+
+                if !undatedExams.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("待公布时间的考试")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Color.campusInk)
+                            Spacer()
+                            Text("\(undatedExams.count) 场")
+                                .font(.caption2)
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                        .padding(.top, 4)
+
+                        ForEach(undatedExams) { exam in
+                            AgendaItemCard(
+                                item: AgendaItem(
+                                    id: "undated-exam-\(exam.id)",
+                                    title: exam.courseName,
+                                    subtitle: exam.examTime.isEmpty ? "具体时间以教务通知为准" : exam.examTime,
+                                    location: exam.location,
+                                    timeRangeText: "待定",
+                                    sortMinute: 0,
+                                    endMinute: 1440,
+                                    isAllDay: true,
+                                    badgeLabel: "考试",
+                                    accentColor: Color.campusPink,
+                                    kind: .exam(exam)
+                                ),
+                                onEditCustom: { _ in },
+                                onDeleteCustom: { _ in }
                             )
                         }
                     }

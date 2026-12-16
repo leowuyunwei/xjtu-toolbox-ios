@@ -130,19 +130,32 @@ enum ExamCountdown {
         return cal
     }
 
+    static func extractNormalizedDateString(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let pattern = #"(\d{4})\s*[-/\.年]\s*(\d{1,2})\s*[-/\.月]\s*(\d{1,2})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)),
+              let yR = Range(match.range(at: 1), in: trimmed),
+              let mR = Range(match.range(at: 2), in: trimmed),
+              let dR = Range(match.range(at: 3), in: trimmed),
+              let year = Int(trimmed[yR]),
+              let month = Int(trimmed[mR]),
+              let day = Int(trimmed[dR]),
+              (1...12).contains(month),
+              (1...31).contains(day) else {
+            return nil
+        }
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
     static func parseDate(_ raw: String) -> Date? {
-        let cleaned = raw
-            .replacingOccurrences(of: "年", with: "-")
-            .replacingOccurrences(of: "月", with: "-")
-            .replacingOccurrences(of: "日", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = cleaned.split(separator: "-")
+        guard let normalized = extractNormalizedDateString(from: raw) else { return nil }
+        let parts = normalized.split(separator: "-")
         guard parts.count == 3,
               let year = Int(parts[0]),
               let month = Int(parts[1]),
-              let day = Int(parts[2]),
-              (1...12).contains(month),
-              (1...31).contains(day) else {
+              let day = Int(parts[2]) else {
             return nil
         }
         var comps = DateComponents()
@@ -152,6 +165,12 @@ enum ExamCountdown {
         comps.month = month
         comps.day = day
         return comps.date
+    }
+
+    /// Resolves the exam date from `exam.examDate`, falling back to `exam.examTime` when JWXT
+    /// places the date inside `KSSJMS` while leaving `KSRQ` empty or decorated.
+    static func examDate(for exam: Exam) -> Date? {
+        parseDate(exam.examDate) ?? parseDate(exam.examTime)
     }
 
     static func endMinuteOfDay(for exam: Exam) -> Int? {
@@ -170,7 +189,7 @@ enum ExamCountdown {
 
     static func phase(of exam: Exam, now: Date = .now) -> Phase {
         let cal = campusCalendar
-        guard let examDay = parseDate(exam.examDate).map({ cal.startOfDay(for: $0) }) else {
+        guard let examDay = examDate(for: exam).map({ cal.startOfDay(for: $0) }) else {
             return .undated
         }
         let today = cal.startOfDay(for: now)
@@ -196,7 +215,7 @@ enum ExamCountdown {
 
     static func daysUntil(_ exam: Exam, now: Date = .now) -> Int? {
         let cal = campusCalendar
-        guard let examDay = parseDate(exam.examDate).map({ cal.startOfDay(for: $0) }) else { return nil }
+        guard let examDay = examDate(for: exam).map({ cal.startOfDay(for: $0) }) else { return nil }
         let today = cal.startOfDay(for: now)
         return cal.dateComponents([.day], from: today, to: examDay).day
     }
@@ -211,7 +230,7 @@ enum ExamCountdown {
         for item in exams {
             let p = phase(of: item, now: now)
             if p == .ended || p == .undated { continue }
-            guard let date = parseDate(item.examDate).map({ cal.startOfDay(for: $0) }) else { continue }
+            guard let date = examDate(for: item).map({ cal.startOfDay(for: $0) }) else { continue }
             let days = cal.dateComponents([.day], from: today, to: date).day ?? 0
             if let currentBest = bestDate {
                 if date < currentBest {
@@ -234,8 +253,8 @@ enum ExamCountdown {
             let lp = phaseRank(phase(of: lhs, now: now))
             let rp = phaseRank(phase(of: rhs, now: now))
             if lp != rp { return lp < rp }
-            let ld = parseDate(lhs.examDate) ?? .distantFuture
-            let rd = parseDate(rhs.examDate) ?? .distantFuture
+            let ld = examDate(for: lhs) ?? .distantFuture
+            let rd = examDate(for: rhs) ?? .distantFuture
             if ld != rd { return ld < rd }
             return lhs.examTime < rhs.examTime
         }
@@ -414,6 +433,9 @@ final class CampusStore: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var isSyncingAfterLogin = false
     @Published private(set) var lastUpdated: Date?
+    @Published private(set) var examStatusMessage: String?
+    @Published private(set) var savedAccountName: String?
+    @Published private(set) var hasAutoReloginEnabled = false
     @Published var loginRequest: LoginTarget?
     @Published var statusMessage: String?
 
@@ -479,6 +501,7 @@ final class CampusStore: ObservableObject {
     init() {
         restoreCachedSnapshot()
         restoreCustomEvents()
+        refreshSavedAccountSummary()
 
         library.onRequestLogin = { [weak self] in
             self?.loginRequest = .library
@@ -486,17 +509,33 @@ final class CampusStore: ObservableObject {
         library.onPersistCookies = { [weak self] in
             await self?.api.persistCookies()
         }
+        library.onAttemptSilentCasRenewal = { [weak self] in
+            await self?.api.attemptSilentCasRenewal() ?? false
+        }
         lms.onRequestLogin = { [weak self] in
             self?.loginRequest = .lms
         }
         lms.onPersistCookies = { [weak self] in
             await self?.api.persistCookies()
         }
+        lms.onAttemptSilentCasRenewal = { [weak self] in
+            await self?.api.attemptSilentCasRenewal() ?? false
+        }
 
         startKeepAliveLoop()
         Task {
             await api.restorePersistedCookies()
             await checkExistingSession()
+        }
+    }
+
+    func refreshSavedAccountSummary() {
+        if let saved = CampusCredentialVault.load(), !saved.username.isEmpty {
+            savedAccountName = saved.maskedUsername
+            hasAutoReloginEnabled = saved.autoReloginEnabled && !saved.passwordInvalidated
+        } else {
+            savedAccountName = nil
+            hasAutoReloginEnabled = false
         }
     }
 
@@ -566,10 +605,12 @@ final class CampusStore: ObservableObject {
         switch phase {
         case .active:
             startKeepAliveLoop()
+            refreshSavedAccountSummary()
             Task {
                 await api.restoreMissingCookiesIfNeeded()
                 let now = Date()
-                if !isAuthenticated, !SessionCookieVault.load().isEmpty {
+                let hasSavedAuth = !SessionCookieVault.load().isEmpty || CampusCredentialVault.load() != nil
+                if !isAuthenticated, hasSavedAuth {
                     await checkExistingSession()
                     return
                 }
@@ -586,6 +627,7 @@ final class CampusStore: ObservableObject {
             keepAliveLoopTask?.cancel()
             keepAliveLoopTask = nil
             flushCookiesInBackgroundTask()
+            CampusBackgroundKeepAlive.scheduleNext()
 
         case .inactive:
             break
@@ -615,20 +657,32 @@ final class CampusStore: ObservableObject {
     // MARK: - Login Completion & Auto-Refresh
 
     func checkExistingSession() async {
-        let valid = await api.hasValidJwxtSession()
-        isAuthenticated = valid
-        if valid {
+        refreshSavedAccountSummary()
+        let status = await api.checkSessionStatus()
+        switch status {
+        case .valid:
+            isAuthenticated = true
             lastKeepAliveAt = Date()
             await refresh(force: false)
             Task { await self.lms.refreshTodosSilently() }
+        case .loginRequired:
+            isAuthenticated = false
+            refreshSavedAccountSummary()
+        case .transientError:
+            let hasCachedOrSaved = !courses.isEmpty || !grades.isEmpty || !exams.isEmpty || CampusCredentialVault.load() != nil
+            if hasCachedOrSaved {
+                isAuthenticated = true
+            }
         }
     }
 
     func completeLogin(cookies: [HTTPCookie]) async {
         isSyncingAfterLogin = true
         defer { isSyncingAfterLogin = false }
+        refreshSavedAccountSummary()
         await api.importCookies(cookies)
         statusMessage = nil
+        examStatusMessage = nil
         await refresh(force: true)
         if isAuthenticated {
             lastKeepAliveAt = Date()
@@ -636,11 +690,30 @@ final class CampusStore: ObservableObject {
         }
     }
 
+    func logout() async {
+        await api.clearAllSessionData()
+        UserDefaults.standard.removeObject(forKey: Self.cacheKey)
+        courses = []
+        grades = []
+        exams = []
+        termCode = nil
+        termStartDate = nil
+        currentWeek = nil
+        lastUpdated = nil
+        statusMessage = nil
+        examStatusMessage = nil
+        isAuthenticated = false
+        isCardPortalConnected = false
+        refreshSavedAccountSummary()
+    }
+
     func completeLibraryLogin(cookies: [HTTPCookie]) async {
         isSyncingAfterLogin = true
         defer { isSyncingAfterLogin = false }
+        refreshSavedAccountSummary()
         await api.importCookies(cookies)
         statusMessage = nil
+        examStatusMessage = nil
         await library.handleLoginCompleted()
         // Shared CAS TGC also unlocks JWXT & LMS on HomeView!
         await refresh(force: true)
@@ -652,8 +725,10 @@ final class CampusStore: ObservableObject {
     func completeLmsLogin(cookies: [HTTPCookie]) async {
         isSyncingAfterLogin = true
         defer { isSyncingAfterLogin = false }
+        refreshSavedAccountSummary()
         await api.importCookies(cookies)
         statusMessage = nil
+        examStatusMessage = nil
         await lms.handleLoginCompleted()
         await refresh(force: true)
     }
@@ -723,18 +798,24 @@ final class CampusStore: ObservableObject {
         let term: String
         do {
             term = try await api.currentTerm()
-        } catch CampusAPIError.loginRequired {
+        } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             isAuthenticated = false
-            statusMessage = "教务会话已过期，请重新登录统一身份认证。"
+            refreshSavedAccountSummary()
+            if CampusCredentialVault.load()?.passwordInvalidated == true {
+                statusMessage = "统一身份认证密码可能已变更，请重新登录更新密码。"
+            } else {
+                statusMessage = "教务会话已过期，请重新登录统一身份认证。"
+            }
             return
         } catch {
-            statusMessage = "无法验证教务会话：\(error.localizedDescription)"
+            statusMessage = "暂时无法连接教务系统：\(error.localizedDescription)"
             return
         }
 
         termCode = term
         isAuthenticated = true
         lastKeepAliveAt = Date()
+        refreshSavedAccountSummary()
         var failures: [String] = []
 
         do {
@@ -763,8 +844,9 @@ final class CampusStore: ObservableObject {
         do {
             let fetchedExams = try await api.exams(term: term)
             exams = ExamCountdown.sorted(fetchedExams)
+            examStatusMessage = nil
         } catch {
-            // 考试安排在部分学期初期可能未开放，不阻断课表和成绩主流程
+            examStatusMessage = "考试安排同步失败：\(error.localizedDescription)"
         }
 
         await api.persistCookies()
@@ -773,6 +855,26 @@ final class CampusStore: ObservableObject {
 
         if !failures.isEmpty {
             statusMessage = failures.joined(separator: "；")
+        }
+    }
+
+    func refreshExamsIfNeeded(force: Bool = false) async {
+        guard isAuthenticated, !isLoading else { return }
+        if !force, !exams.isEmpty { return }
+        do {
+            let activeTerm: String
+            if let existing = termCode, !existing.isEmpty {
+                activeTerm = existing
+            } else {
+                activeTerm = try await api.currentTerm()
+                termCode = activeTerm
+            }
+            let fetched = try await api.exams(term: activeTerm)
+            exams = ExamCountdown.sorted(fetched)
+            examStatusMessage = nil
+            saveCachedSnapshot()
+        } catch {
+            examStatusMessage = "考试安排同步失败：\(error.localizedDescription)"
         }
     }
 
@@ -905,7 +1007,7 @@ final class CampusStore: ObservableObject {
 
         // 2. Exams on this calendar date
         for exam in exams {
-            guard let examDate = ExamCountdown.parseDate(exam.examDate),
+            guard let examDate = ExamCountdown.examDate(for: exam),
                   Self.campusDateString(from: examDate) == dateKey else { continue }
             let startMin = ExamCountdown.startMinuteOfDay(for: exam) ?? (8 * 60)
             let endMin = ExamCountdown.endMinuteOfDay(for: exam) ?? (startMin + 120)
@@ -980,7 +1082,7 @@ final class CampusStore: ObservableObject {
             hasCourse = !courses(on: weekday, week: wk).isEmpty
         }
         let hasExam = exams.contains { exam in
-            guard let d = ExamCountdown.parseDate(exam.examDate) else { return false }
+            guard let d = ExamCountdown.examDate(for: exam) else { return false }
             return Self.campusDateString(from: d) == dateKey
         }
         let hasCustom = customEvents.contains { $0.dateString == dateKey }
@@ -1006,7 +1108,7 @@ final class CampusStore: ObservableObject {
         // Also include any future exams or custom events beyond the 14-day window
         var extraDates: [Date] = []
         for exam in exams {
-            if let d = ExamCountdown.parseDate(exam.examDate) {
+            if let d = ExamCountdown.examDate(for: exam) {
                 let day = cal.startOfDay(for: d)
                 let key = Self.campusDateString(from: day)
                 if day >= today && !seenDates.contains(key) {

@@ -1,5 +1,49 @@
+import BackgroundTasks
 import SwiftUI
 import UIKit
+
+enum CampusBackgroundKeepAlive {
+    static let taskIdentifier = "cn.xjtu.toolbox.ios.keepalive"
+    private static var registered = false
+    @MainActor private static weak var sharedAPI: CampusAPI?
+
+    @MainActor
+    static func attach(api: CampusAPI) {
+        sharedAPI = api
+    }
+
+    static func registerHandler() {
+        guard !registered else { return }
+        registered = true
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: nil) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            handleAppRefresh(task: refreshTask)
+        }
+    }
+
+    static func scheduleNext() {
+        let hasSession = !SessionCookieVault.load().isEmpty || CampusCredentialVault.load() != nil
+        guard hasSession else { return }
+        let request = BGAppRefreshTaskRequest(identifier: taskIdentifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 3 * 3600)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    private static func handleAppRefresh(task: BGAppRefreshTask) {
+        scheduleNext()
+        let work = Task { @MainActor in
+            let api = sharedAPI ?? CampusAPI()
+            let ok = await api.backgroundKeepAlive()
+            task.setTaskCompleted(success: ok)
+        }
+        task.expirationHandler = {
+            work.cancel()
+        }
+    }
+}
 
 @main
 struct XJTUToolboxApp: App {
@@ -7,6 +51,7 @@ struct XJTUToolboxApp: App {
     @StateObject private var theme = ThemeStore()
 
     init() {
+        CampusBackgroundKeepAlive.registerHandler()
         Self.configureFixedTabBarAppearance()
     }
 
@@ -15,6 +60,9 @@ struct XJTUToolboxApp: App {
             RootTabView()
                 .environmentObject(store)
                 .environmentObject(theme)
+                .onAppear {
+                    CampusBackgroundKeepAlive.attach(api: store.api)
+                }
         }
     }
 
