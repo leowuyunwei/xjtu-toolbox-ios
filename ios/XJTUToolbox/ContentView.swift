@@ -41,19 +41,25 @@ struct RootTabView: View {
                 Task { await store.syncAfterLoginSheetDismissed() }
             }
         ) { target in
-            CampusLoginSheet(initialTarget: target) { completedTarget, cookies, _ in
-                switch completedTarget {
-                case .jwxt:
-                    activeLogin = nil
-                    Task { await store.completeLogin(cookies: cookies) }
-                case .library:
-                    activeLogin = nil
-                    Task { await store.completeLibraryLogin(cookies: cookies) }
-                case .lms:
-                    activeLogin = nil
-                    Task { await store.completeLmsLogin(cookies: cookies) }
-                case .campusCard:
-                    Task { await store.completeCardPortal(cookies: cookies) }
+            Group {
+                if target == .campusCard {
+                    CampusCardPortalSheet { cookies in
+                        Task { await store.completeCardPortal(cookies: cookies) }
+                    }
+                } else {
+                    CampusLoginSheet(target: target) { cookies in
+                        activeLogin = nil
+                        switch target {
+                        case .jwxt:
+                            Task { await store.completeLogin(cookies: cookies) }
+                        case .library:
+                            Task { await store.completeLibraryLogin(cookies: cookies) }
+                        case .lms:
+                            Task { await store.completeLmsLogin(cookies: cookies) }
+                        case .campusCard:
+                            break
+                        }
+                    }
                 }
             }
             .environmentObject(store)
@@ -757,7 +763,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.6", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.7", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -862,7 +868,7 @@ struct AboutView: View {
                     Text("西安交通大学校园助手")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
-                    Text("v0.3.6")
+                    Text("v0.3.7")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.campusBlue)
                         .padding(.horizontal, 10)

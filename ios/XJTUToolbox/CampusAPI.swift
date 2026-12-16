@@ -43,7 +43,7 @@ struct DirectEmptyRoomRow: Identifiable, Equatable {
 @MainActor
 final class CampusAPI: NSObject, WKNavigationDelegate {
     let webView: WKWebView
-    private let httpCookieStorage: HTTPCookieStorage
+    private let cookieJar = CampusCookieJar()
     private let redirectDelegate: CampusRedirectDelegate
     private let httpSession: URLSession
 
@@ -72,15 +72,11 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         wv.customUserAgent = CampusHTTPConstants.userAgent
         self.webView = wv
 
-        let storage = HTTPCookieStorage()
-        storage.cookieAcceptPolicy = .always
-        self.httpCookieStorage = storage
-        let delegate = CampusRedirectDelegate(cookieStorage: storage)
+        let delegate = CampusRedirectDelegate(cookieJar: cookieJar)
         self.redirectDelegate = delegate
         let sessionConfig = URLSessionConfiguration.ephemeral
-        sessionConfig.httpCookieStorage = storage
-        sessionConfig.httpShouldSetCookies = true
-        sessionConfig.httpCookieAcceptPolicy = .always
+        sessionConfig.httpCookieStorage = nil
+        sessionConfig.httpShouldSetCookies = false
         sessionConfig.httpAdditionalHeaders = ["User-Agent": CampusHTTPConstants.userAgent]
         sessionConfig.timeoutIntervalForRequest = 20
         sessionConfig.timeoutIntervalForResource = 30
@@ -88,6 +84,10 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
 
         super.init()
         webView.navigationDelegate = self
+    }
+
+    deinit {
+        httpSession.invalidateAndCancel()
     }
 
     private func jwxtURL(_ path: String) -> URL {
@@ -99,8 +99,8 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
     func importCookies(_ webCookies: [HTTPCookie]) async {
         let store = webView.configuration.websiteDataStore.httpCookieStore
         let promoted = SessionCookieVault.promoteSessionCookies(webCookies)
+        cookieJar.setCookies(promoted)
         for cookie in promoted {
-            httpCookieStorage.setCookie(cookie)
             await withCheckedContinuation { continuation in
                 store.setCookie(cookie) { continuation.resume() }
             }
@@ -114,23 +114,19 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         await persistCookies()
     }
 
-    /// Merges cookies from Keychain and `WKHTTPCookieStore` into the native `URLSession` cookie jar.
+    /// Merges cookies from Keychain and `WKHTTPCookieStore` into the native `CampusCookieJar`.
     func syncCookiesToHTTPStorage() async {
-        for cookie in SessionCookieVault.load() {
-            httpCookieStorage.setCookie(cookie)
-        }
+        cookieJar.setCookies(SessionCookieVault.load())
         let store = webView.configuration.websiteDataStore.httpCookieStore
         let wkCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             store.getAllCookies { continuation.resume(returning: $0) }
         }
-        for cookie in SessionCookieVault.promoteSessionCookies(wkCookies) {
-            httpCookieStorage.setCookie(cookie)
-        }
+        cookieJar.setCookies(SessionCookieVault.promoteSessionCookies(wkCookies))
     }
 
     /// Writes any new cookies captured by native `URLSession` back to Keychain and `WKHTTPCookieStore`.
     private func syncCookiesFromHTTPStorageToSystem() async {
-        let nativeCookies = SessionCookieVault.promoteSessionCookies(httpCookieStorage.cookies ?? [])
+        let nativeCookies = SessionCookieVault.promoteSessionCookies(cookieJar.allCookies())
         guard !nativeCookies.isEmpty else { return }
         SessionCookieVault.save(nativeCookies)
         let store = webView.configuration.websiteDataStore.httpCookieStore
@@ -148,11 +144,11 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         let wkCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             store.getAllCookies { continuation.resume(returning: $0) }
         }
-        let nativeCookies = httpCookieStorage.cookies ?? []
+        let nativeCookies = cookieJar.allCookies()
         let combined = wkCookies + nativeCookies
         let promoted = SessionCookieVault.promoteSessionCookies(combined)
+        cookieJar.setCookies(promoted)
         for cookie in promoted {
-            httpCookieStorage.setCookie(cookie)
             await withCheckedContinuation { continuation in
                 store.setCookie(cookie) { continuation.resume() }
             }
@@ -163,9 +159,9 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
     func restorePersistedCookies() async {
         let restored = SessionCookieVault.load()
         guard !restored.isEmpty else { return }
+        cookieJar.setCookies(restored)
         let store = webView.configuration.websiteDataStore.httpCookieStore
         for cookie in restored {
-            httpCookieStorage.setCookie(cookie)
             await withCheckedContinuation { continuation in
                 store.setCookie(cookie) { continuation.resume() }
             }
@@ -175,17 +171,15 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
     func restoreMissingCookiesIfNeeded() async {
         let saved = SessionCookieVault.load()
         guard !saved.isEmpty else { return }
+        cookieJar.setCookies(saved)
         let store = webView.configuration.websiteDataStore.httpCookieStore
         let existing: [HTTPCookie] = await withCheckedContinuation { continuation in
             store.getAllCookies { continuation.resume(returning: $0) }
         }
         let existingKeys = Set(existing.map { SessionCookieVault.cookieKey($0) })
-        for cookie in saved {
-            httpCookieStorage.setCookie(cookie)
-            if !existingKeys.contains(SessionCookieVault.cookieKey(cookie)) {
-                await withCheckedContinuation { continuation in
-                    store.setCookie(cookie) { continuation.resume() }
-                }
+        for cookie in saved where !existingKeys.contains(SessionCookieVault.cookieKey(cookie)) {
+            await withCheckedContinuation { continuation in
+                store.setCookie(cookie) { continuation.resume() }
             }
         }
     }
@@ -193,9 +187,7 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
     func clearAllSessionData() async {
         CampusCredentialVault.clear()
         SessionCookieVault.clear()
-        for cookie in httpCookieStorage.cookies ?? [] {
-            httpCookieStorage.deleteCookie(cookie)
-        }
+        cookieJar.clear()
         let store = webView.configuration.websiteDataStore.httpCookieStore
         let all: [HTTPCookie] = await withCheckedContinuation { continuation in
             store.getAllCookies { continuation.resume(returning: $0) }
@@ -244,12 +236,10 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
 
     /// Lightweight pure-native heartbeat for `BGAppRefreshTask` (no WKWebView touched).
     func backgroundKeepAlive() async -> Bool {
-        for cookie in SessionCookieVault.load() {
-            httpCookieStorage.setCookie(cookie)
-        }
+        cookieJar.setCookies(SessionCookieVault.load())
         do {
             _ = try await currentTerm()
-            let nativeCookies = SessionCookieVault.promoteSessionCookies(httpCookieStorage.cookies ?? [])
+            let nativeCookies = SessionCookieVault.promoteSessionCookies(cookieJar.allCookies())
             if !nativeCookies.isEmpty {
                 SessionCookieVault.save(nativeCookies)
             }
@@ -1004,28 +994,14 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         var req = original
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
-        if let url = req.url {
-            let matching = httpCookieStorage.cookies(for: url) ?? []
-            if !matching.isEmpty {
-                for (k, v) in HTTPCookie.requestHeaderFields(with: matching) {
-                    req.setValue(v, forHTTPHeaderField: k)
-                }
-            }
+        if let url = req.url, let cookieHeader = cookieJar.cookieHeaderValue(for: url) {
+            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
         let (data, response) = try await httpSession.data(for: req)
         let http = response as? HTTPURLResponse
         let finalURL = http?.url ?? req.url ?? jwxtHome
         if let http, let respURL = http.url {
-            var stringHeaders: [String: String] = [:]
-            for (k, v) in http.allHeaderFields {
-                if let ks = k as? String, let vs = v as? String {
-                    stringHeaders[ks] = vs
-                }
-            }
-            let received = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: respURL)
-            for cookie in SessionCookieVault.promoteSessionCookies(received) {
-                httpCookieStorage.setCookie(cookie)
-            }
+            cookieJar.store(from: http, for: respURL)
         }
         let body = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         return (data, http?.statusCode ?? 200, finalURL, body)
@@ -1106,7 +1082,8 @@ enum SessionCookieVault {
 
     static func cookieKey(_ cookie: HTTPCookie) -> String {
         let cleanDomain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return "\(cleanDomain)|\(cookie.path)|\(cookie.name)"
+        let normPath = CampusCookieJar.normalizedPath(cookie.path)
+        return "\(cleanDomain)|\(normPath)|\(cookie.name)"
     }
 
     private static func recordKey(_ record: [String: Any]) -> String? {
@@ -1116,7 +1093,8 @@ enum SessionCookieVault {
               let name = record[HTTPCookiePropertyKey.name.rawValue] as? String else {
             return nil
         }
-        return "\(domain)|\(path)|\(name)"
+        let normPath = CampusCookieJar.normalizedPath(path)
+        return "\(domain)|\(normPath)|\(name)"
     }
 
     /// Promotes session-only `.xjtu.edu.cn` cookies to persistent cookies with a rolling 30-day
