@@ -436,10 +436,11 @@ final class CampusStore: ObservableObject {
     @Published private(set) var examStatusMessage: String?
     @Published private(set) var savedAccountName: String?
     @Published private(set) var hasAutoReloginEnabled = false
+    @Published private(set) var liveWeatherSymbol: String?
     @Published var loginRequest: LoginTarget?
     @Published var statusMessage: String?
 
-    private var refreshPending = false
+    private var activeRefreshTask: Task<Void, Never>?
     private var keepAliveLoopTask: Task<Void, Never>?
     private var lastKeepAliveAt: Date?
 
@@ -502,6 +503,7 @@ final class CampusStore: ObservableObject {
         restoreCachedSnapshot()
         restoreCustomEvents()
         refreshSavedAccountSummary()
+        liveWeatherSymbol = CampusWeatherService.cachedSymbol()
 
         library.onRequestLogin = { [weak self] in
             self?.loginRequest = .library
@@ -524,8 +526,18 @@ final class CampusStore: ObservableObject {
 
         startKeepAliveLoop()
         Task {
+            await self.refreshWeather(force: false)
+        }
+        Task {
             await api.restorePersistedCookies()
             await checkExistingSession()
+        }
+    }
+
+    func refreshWeather(force: Bool = false) async {
+        guard force || liveWeatherSymbol == nil || CampusWeatherService.needsRefresh() else { return }
+        if let symbol = await CampusWeatherService.fetchLiveSymbol() {
+            liveWeatherSymbol = symbol
         }
     }
 
@@ -607,6 +619,9 @@ final class CampusStore: ObservableObject {
             startKeepAliveLoop()
             refreshSavedAccountSummary()
             Task {
+                await self.refreshWeather(force: false)
+            }
+            Task {
                 await api.restoreMissingCookiesIfNeeded()
                 let now = Date()
                 let hasSavedAuth = !SessionCookieVault.load().isEmpty || CampusCredentialVault.load() != nil
@@ -683,7 +698,7 @@ final class CampusStore: ObservableObject {
         await api.importCookies(cookies)
         statusMessage = nil
         examStatusMessage = nil
-        await refresh(force: true)
+        await refresh(force: true, rerunIfInFlight: true)
         if isAuthenticated {
             lastKeepAliveAt = Date()
             Task { await self.lms.refreshTodosSilently() }
@@ -716,7 +731,7 @@ final class CampusStore: ObservableObject {
         examStatusMessage = nil
         await library.handleLoginCompleted()
         // Shared CAS TGC also unlocks JWXT & LMS on HomeView!
-        await refresh(force: true)
+        await refresh(force: true, rerunIfInFlight: true)
         if isAuthenticated {
             Task { await self.lms.refreshTodosSilently() }
         }
@@ -730,14 +745,14 @@ final class CampusStore: ObservableObject {
         statusMessage = nil
         examStatusMessage = nil
         await lms.handleLoginCompleted()
-        await refresh(force: true)
+        await refresh(force: true, rerunIfInFlight: true)
     }
 
     func completeCardPortal(cookies: [HTTPCookie]) async {
         await api.importCookies(cookies)
         isCardPortalConnected = true
         statusMessage = nil
-        await refresh(force: true)
+        await refresh(force: true, rerunIfInFlight: true)
     }
 
     /// Safety net when the user closes or swipes down the login sheet after authenticating in WebKit:
@@ -771,26 +786,37 @@ final class CampusStore: ObservableObject {
 
     // MARK: - Full Campus Data Refresh
 
-    func refresh(force: Bool = false) async {
-        if isLoading {
-            if force {
-                while isLoading {
-                    try? await Task.sleep(nanoseconds: 80_000_000)
-                }
-            } else {
-                refreshPending = true
+    /// Canonical refresh entry point shared by pull-to-refresh and toolbar refresh buttons.
+    /// Runs in an unstructured task inside `CampusStore` so SwiftUI `.refreshable` task cancellation
+    /// never aborts in-flight JWXT HTTP requests.
+    func refreshFromUserAction() async {
+        Task { await self.refreshWeather(force: true) }
+        await refresh(force: false, rerunIfInFlight: false)
+        if isAuthenticated {
+            Task { await self.lms.refreshTodosSilently() }
+        }
+    }
+
+    func refresh(force: Bool = false, rerunIfInFlight: Bool = false) async {
+        if let existing = activeRefreshTask {
+            await existing.value
+            if !(force && rerunIfInFlight) || activeRefreshTask != nil {
                 return
             }
         }
 
-        isLoading = true
-        defer {
-            isLoading = false
-            if refreshPending {
-                refreshPending = false
-                Task { await self.refresh(force: false) }
-            }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performRefresh()
+            self.activeRefreshTask = nil
         }
+        activeRefreshTask = task
+        await task.value
+    }
+
+    private func performRefresh() async {
+        isLoading = true
+        defer { isLoading = false }
         statusMessage = nil
 
         await api.restoreMissingCookiesIfNeeded()
@@ -806,6 +832,8 @@ final class CampusStore: ObservableObject {
             } else {
                 statusMessage = "教务会话已过期，请重新登录统一身份认证。"
             }
+            return
+        } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
             statusMessage = "暂时无法连接教务系统：\(error.localizedDescription)"
@@ -823,6 +851,8 @@ final class CampusStore: ObservableObject {
             currentWeek = meta.currentWeek
             totalWeeks = meta.totalWeeks
             termStartDate = meta.startDate
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             failures.append("当前教学周计算失败：\(error.localizedDescription)")
         }
@@ -831,12 +861,16 @@ final class CampusStore: ObservableObject {
 
         do {
             courses = try await api.schedule(term: term)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             failures.append("课表获取失败：\(error.localizedDescription)")
         }
 
         do {
             grades = try await api.grades()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             failures.append("成绩获取失败：\(error.localizedDescription)")
         }
@@ -845,6 +879,8 @@ final class CampusStore: ObservableObject {
             let fetchedExams = try await api.exams(term: term)
             exams = ExamCountdown.sorted(fetchedExams)
             examStatusMessage = nil
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             examStatusMessage = "考试安排同步失败：\(error.localizedDescription)"
         }

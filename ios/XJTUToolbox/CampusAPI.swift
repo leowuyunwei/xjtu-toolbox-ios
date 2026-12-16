@@ -960,6 +960,13 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         }
     }
 
+    static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if (error as? URLError)?.code == .cancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
+
     private func performNativeHTTP(_ request: URLRequest, expectJSON: Bool) async throws -> Data {
         do {
             let result = try await executeNativeRequest(request)
@@ -985,6 +992,8 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
             return result.data
         } catch let error as CampusAPIError {
             throw error
+        } catch where Self.isCancellationError(error) {
+            throw CancellationError()
         } catch {
             throw CampusAPIError.service("连接学校系统失败：\(error.localizedDescription)")
         }

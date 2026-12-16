@@ -149,7 +149,7 @@ struct GradeView: View {
             }
             .padding(20)
         }
-        .refreshable { await store.refresh(force: true) }
+        .refreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("成绩与 GPA")
         .navigationBarTitleDisplayMode(.inline)

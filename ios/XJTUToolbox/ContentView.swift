@@ -201,7 +201,7 @@ struct HomeView: View {
                 onDelete: nil
             )
         }
-        .refreshable { await store.refresh(force: true) }
+        .refreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -229,7 +229,7 @@ struct HomeView: View {
             }
             Spacer()
             Button {
-                Task { await store.refresh(force: true) }
+                Task { await store.refreshFromUserAction() }
             } label: {
                 Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
                     .font(.system(size: 17, weight: .medium))
@@ -359,10 +359,11 @@ struct HomeView: View {
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
-                        Image(systemName: phase.symbol)
-                            .font(.system(size: 96, weight: .regular))
-                            .foregroundStyle(Color.white.opacity(0.10))
-                            .offset(x: 16, y: 20)
+                        Image(systemName: store.liveWeatherSymbol ?? phase.symbol)
+                            .font(.system(size: 92, weight: .regular))
+                            .foregroundStyle(Color.white.opacity(0.15))
+                            .offset(x: 12, y: 16)
+                            .contentTransition(.symbolEffect(.replace))
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 26))
                 )
@@ -583,7 +584,7 @@ struct ScheduleView: View {
                 selectedWeek = nw
             }
         }
-        .refreshable { await store.refresh(force: true) }
+        .refreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("课表")
         .navigationBarTitleDisplayMode(.inline)
@@ -763,7 +764,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.7", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.8", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -868,7 +869,7 @@ struct AboutView: View {
                     Text("西安交通大学校园助手")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
-                    Text("v0.3.7")
+                    Text("v0.3.8")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.campusBlue)
                         .padding(.horizontal, 10)
@@ -902,6 +903,9 @@ struct AboutView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Link("查看 GPL-3.0 许可证", destination: URL(string: "https://github.com/leowuyunwei/xjtu-toolbox-ios/blob/main/LICENSE")!)
                         .font(.caption.weight(.medium))
+                    Text("环境音效基于 Moodist (CC0 / Pixabay) 开源声景。")
+                        .font(.caption2)
+                        .foregroundStyle(Color.campusMuted)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)

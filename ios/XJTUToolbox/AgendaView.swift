@@ -54,7 +54,7 @@ struct AgendaView: View {
             }
             .padding(20)
         }
-        .refreshable { await store.refresh(force: true) }
+        .refreshable { await store.refreshFromUserAction() }
         .task { await store.refreshExamsIfNeeded() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("我的日程")

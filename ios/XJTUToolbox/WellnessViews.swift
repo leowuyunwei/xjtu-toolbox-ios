@@ -682,70 +682,51 @@ struct MoodJournalView: View {
 // MARK: - 3. Mindful White Noise & Rest Timer (白噪音与小憩计时)
 
 enum AmbientSoundKind: String, CaseIterable, Identifiable {
-    case rain
-    case wave
-    case warmWind
+    case rainOnLeaves
+    case rainOnWindow
+    case oceanWaves
+    case windInTrees
+    case cozyCafe
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .rain: "梧桐夜雨"
-        case .wave: "温柔海浪"
-        case .warmWind: "晚风褐噪"
+        case .rainOnLeaves: "梧桐夜雨"
+        case .rainOnWindow: "窗边细雨"
+        case .oceanWaves: "温柔海浪"
+        case .windInTrees: "林间晚风"
+        case .cozyCafe: "静谧咖啡馆"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .rain: "细腻柔和的粉红雨声，遮蔽周边杂音"
-        case .wave: "缓慢起伏的潮汐节律，适合闭目小憩"
-        case .warmWind: "低频温暖的微风白噪，不刺耳、更助眠"
+        case .rainOnLeaves: "雨滴轻敲林间叶片的温柔雨声"
+        case .rainOnWindow: "绵密轻缓的听雨声，适合晚自习与独处"
+        case .oceanWaves: "缓慢起伏的真实海岸潮汐，闭目小憩更放松"
+        case .windInTrees: "风拂枝叶的清凉声景，慢慢舒缓紧绷思绪"
+        case .cozyCafe: "柔和温暖的轻声环境音，营造专注氛围"
         }
     }
-}
 
-/// Lock-free / plain-reference synthesizer core so real-time audio rendering touches no actor-isolated state.
-private final class AmbientRenderCore: @unchecked Sendable {
-    var mode: Int = 0
-    var volume: Float = 0.28
-    var seed: UInt32 = 0x1357_9BDF
-    var b0: Float = 0
-    var b1: Float = 0
-    var b2: Float = 0
-    var lp: Float = 0
-    var wavePhase: Float = 0
-
-    func nextWhite() -> Float {
-        seed = seed &* 1664525 &+ 1013904223
-        let bits = (seed >> 9) | 0x3F80_0000
-        let val = Float(bitPattern: bits) - 1.5
-        return val * 2.0
+    var icon: String {
+        switch self {
+        case .rainOnLeaves: "cloud.rain.fill"
+        case .rainOnWindow: "cloud.drizzle.fill"
+        case .oceanWaves: "water.waves"
+        case .windInTrees: "wind"
+        case .cozyCafe: "cup.and.saucer.fill"
+        }
     }
 
-    func nextSample() -> Float {
-        let white = nextWhite()
-        b0 = 0.99765 * b0 + white * 0.0990460
-        b1 = 0.96300 * b1 + white * 0.2965164
-        b2 = 0.57000 * b2 + white * 1.0526913
-        let pink = (b0 + b1 + b2 + white * 0.1848) * 0.11
-
-        switch mode {
-        case 0:
-            // Soft filtered rain
-            lp = lp * 0.55 + pink * 0.45
-            return max(-0.85, min(0.85, lp * volume))
-        case 1:
-            // Gentle ocean wave envelope (~8s cycle)
-            wavePhase += 0.000018
-            if wavePhase > 1.0 { wavePhase -= 1.0 }
-            let env = 0.32 + 0.68 * (0.5 - 0.5 * cos(wavePhase * 2.0 * Float.pi))
-            lp = lp * 0.82 + pink * 0.18
-            return max(-0.85, min(0.85, lp * env * volume * 1.35))
-        default:
-            // Warm brown noise
-            lp = (lp + white * 0.025) / 1.025
-            return max(-0.85, min(0.85, lp * 2.6 * volume))
+    var resourceName: String {
+        switch self {
+        case .rainOnLeaves: "ambient_rain_leaves"
+        case .rainOnWindow: "ambient_rain_window"
+        case .oceanWaves: "ambient_waves"
+        case .windInTrees: "ambient_wind_trees"
+        case .cozyCafe: "ambient_cafe"
         }
     }
 }
@@ -753,82 +734,92 @@ private final class AmbientRenderCore: @unchecked Sendable {
 @MainActor
 final class AmbientSoundController: ObservableObject {
     @Published private(set) var isPlaying = false
-    @Published var soundKind: AmbientSoundKind = .rain {
-        didSet { core.mode = modeIndex(for: soundKind) }
-    }
-    @Published var volume: Double = 0.35 {
-        didSet { core.volume = Float(volume) }
-    }
-
-    private let core = AmbientRenderCore()
-    private var engine: AVAudioEngine?
-    private var sourceNode: AVAudioSourceNode?
-
-    private func modeIndex(for kind: AmbientSoundKind) -> Int {
-        switch kind {
-        case .rain: 0
-        case .wave: 1
-        case .warmWind: 2
+    @Published var soundKind: AmbientSoundKind = .rainOnLeaves {
+        didSet {
+            if oldValue != soundKind, isPlaying {
+                playCurrentSound(fadeIn: true)
+            }
         }
+    }
+    @Published var volume: Double = 0.65 {
+        didSet {
+            player?.volume = Float(volume)
+        }
+    }
+
+    private var player: AVAudioPlayer?
+    private var fadeStopTask: Task<Void, Never>?
+
+    deinit {
+        player?.stop()
     }
 
     func togglePlay() {
         if isPlaying {
-            stop()
+            stop(animated: true)
         } else {
             start()
         }
     }
 
     func start() {
-        stop()
-        core.mode = modeIndex(for: soundKind)
-        core.volume = Float(volume)
-
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         try? session.setActive(true)
+        playCurrentSound(fadeIn: true)
+    }
 
-        let newEngine = AVAudioEngine()
-        let format = newEngine.outputNode.inputFormat(forBus: 0)
-        let sampleRate = format.sampleRate > 0 ? format.sampleRate : 44100.0
-        guard let monoFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else { return }
+    private func playCurrentSound(fadeIn: Bool) {
+        fadeStopTask?.cancel()
+        fadeStopTask = nil
+        player?.stop()
+        player = nil
 
-        let renderCore = core
-        let node = AVAudioSourceNode(format: monoFormat) { _, _, frameCount, audioBufferList -> OSStatus in
-            let ablPointer = UnsafeMutableAudioBufferListPointer(audioBufferList)
-            for frame in 0..<Int(frameCount) {
-                let sample = renderCore.nextSample()
-                for buffer in ablPointer {
-                    if let mData = buffer.mData {
-                        let ptr = mData.assumingMemoryBound(to: Float.self)
-                        ptr[frame] = sample
-                    }
-                }
-            }
-            return noErr
+        guard let url = Bundle.main.url(forResource: soundKind.resourceName, withExtension: "mp3")
+            ?? Bundle.main.url(forResource: soundKind.resourceName, withExtension: "mp3", subdirectory: "Sounds") else {
+            isPlaying = false
+            return
         }
 
-        newEngine.attach(node)
-        newEngine.connect(node, to: newEngine.mainMixerNode, format: monoFormat)
         do {
-            try newEngine.start()
-            engine = newEngine
-            sourceNode = node
-            isPlaying = true
+            let newPlayer = try AVAudioPlayer(contentsOf: url)
+            newPlayer.numberOfLoops = -1
+            let targetVol = Float(volume)
+            newPlayer.volume = fadeIn ? 0.0 : targetVol
+            newPlayer.prepareToPlay()
+            if newPlayer.play() {
+                player = newPlayer
+                isPlaying = true
+                if fadeIn {
+                    newPlayer.setVolume(targetVol, fadeDuration: 0.45)
+                }
+            } else {
+                isPlaying = false
+            }
         } catch {
             isPlaying = false
         }
     }
 
-    func stop() {
-        engine?.stop()
-        if let node = sourceNode {
-            engine?.detach(node)
-        }
-        sourceNode = nil
-        engine = nil
+    func stop(animated: Bool = false) {
+        fadeStopTask?.cancel()
+        fadeStopTask = nil
         isPlaying = false
+        guard let currentPlayer = player else { return }
+        if animated {
+            currentPlayer.setVolume(0.0, fadeDuration: 0.25)
+            fadeStopTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 280_000_000)
+                guard !Task.isCancelled else { return }
+                currentPlayer.stop()
+                if self?.player === currentPlayer {
+                    self?.player = nil
+                }
+            }
+        } else {
+            currentPlayer.stop()
+            player = nil
+        }
     }
 }
 
@@ -947,7 +938,12 @@ struct MindfulFocusView: View {
                 Button {
                     audio.soundKind = kind
                 } label: {
-                    HStack {
+                    HStack(spacing: 12) {
+                        Image(systemName: kind.icon)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(active ? Color.white : Color.campusTeal)
+                            .frame(width: 36, height: 36)
+                            .background(active ? Color.campusTeal : Color.campusTeal.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(kind.label)
                                 .font(.subheadline.weight(.semibold))
@@ -968,7 +964,7 @@ struct MindfulFocusView: View {
 
             HStack(spacing: 10) {
                 Image(systemName: "speaker.wave.1.fill").foregroundStyle(Color.campusMuted)
-                Slider(value: $audio.volume, in: 0.05...0.75)
+                Slider(value: $audio.volume, in: 0.05...1.0)
                     .tint(Color.campusTeal)
                 Image(systemName: "speaker.wave.3.fill").foregroundStyle(Color.campusMuted)
             }
@@ -1032,7 +1028,7 @@ struct MindfulFocusView: View {
 
     private func stopSession() {
         stopTimer()
-        audio.stop()
+        audio.stop(animated: true)
     }
 
     private func stopTimer() {

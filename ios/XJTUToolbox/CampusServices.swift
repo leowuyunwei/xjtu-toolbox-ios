@@ -1557,6 +1557,196 @@ final class LmsStore: ObservableObject {
     }
 }
 
+// MARK: - Live Xi'an Weather Icon Service
+
+enum CampusWeatherService {
+    private struct CachedWeatherIcon: Codable {
+        let symbolName: String
+        let fetchedAt: Date
+    }
+
+    private static let cacheKey = "campus.weather.icon.v1"
+    private static let refreshTTL: TimeInterval = 20 * 60
+    private static let staleLimit: TimeInterval = 2 * 3600
+
+    static func cachedSymbol(now: Date = .now) -> String? {
+        guard let cached = loadCache() else { return nil }
+        guard now.timeIntervalSince(cached.fetchedAt) < staleLimit else { return nil }
+        return cached.symbolName
+    }
+
+    static func needsRefresh(now: Date = .now) -> Bool {
+        guard let cached = loadCache() else { return true }
+        return now.timeIntervalSince(cached.fetchedAt) >= refreshTTL
+    }
+
+    static func fetchLiveSymbol() async -> String? {
+        let symbol: String?
+        if let cnSymbol = await fetchFromChinaWeather() {
+            symbol = cnSymbol
+        } else {
+            symbol = await fetchFromOpenMeteo()
+        }
+        if let symbol {
+            saveCache(CachedWeatherIcon(symbolName: symbol, fetchedAt: Date()))
+        }
+        return symbol
+    }
+
+    private static func loadCache() -> CachedWeatherIcon? {
+        guard let data = UserDefaults.standard.data(forKey: cacheKey) else { return nil }
+        return try? JSONDecoder().decode(CachedWeatherIcon.self, from: data)
+    }
+
+    private static func saveCache(_ item: CachedWeatherIcon) {
+        if let data = try? JSONEncoder().encode(item) {
+            UserDefaults.standard.set(data, forKey: cacheKey)
+        }
+    }
+
+    private static func isCampusDaytime(_ now: Date = .now) -> Bool {
+        let hour = XjtuBellTime.campusCalendar.component(.hour, from: now)
+        return (6..<19).contains(hour)
+    }
+
+    private static func fetchFromChinaWeather() async -> String? {
+        guard let url = URL(string: "https://d1.weather.com.cn/sk_2d/101110101.html") else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.setValue("http://www.weather.com.cn/", forHTTPHeaderField: "Referer")
+        request.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let raw = String(data: data, encoding: .utf8),
+              let openBrace = raw.firstIndex(of: "{"),
+              let closeBrace = raw.lastIndex(of: "}") else {
+            return nil
+        }
+
+        let jsonSlice = String(raw[openBrace...closeBrace])
+        guard let jsonData = jsonSlice.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
+            return nil
+        }
+        let code = (dict["weathercode"] as? String) ?? ""
+        let text = (dict["weather"] as? String) ?? ""
+        return symbolForChinaWeather(code: code, text: text)
+    }
+
+    private static func fetchFromOpenMeteo() async -> String? {
+        guard let url = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=34.2468&longitude=108.9838&current=weather_code,is_day&timezone=Asia%2FShanghai") else {
+            return nil
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let current = root["current"] as? [String: Any],
+              let code = intVal(current["weather_code"]) else {
+            return nil
+        }
+        let isDay: Bool
+        if let rawDay = intVal(current["is_day"]) {
+            isDay = rawDay != 0
+        } else {
+            isDay = isCampusDaytime()
+        }
+        return symbolForWMO(code: code, isDay: isDay)
+    }
+
+    private static func symbolForChinaWeather(code rawCode: String, text: String, now: Date = .now) -> String? {
+        let lower = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isDay: Bool
+        if lower.hasPrefix("d") {
+            isDay = true
+        } else if lower.hasPrefix("n") {
+            isDay = false
+        } else {
+            isDay = isCampusDaytime(now)
+        }
+
+        let numeric = String(lower.drop(while: { !$0.isNumber }))
+        switch numeric {
+        case "00":
+            return isDay ? "sun.max.fill" : "moon.stars.fill"
+        case "01":
+            return isDay ? "cloud.sun.fill" : "cloud.moon.fill"
+        case "02":
+            return "cloud.fill"
+        case "03":
+            return isDay ? "cloud.sun.rain.fill" : "cloud.moon.rain.fill"
+        case "04", "05":
+            return "cloud.bolt.rain.fill"
+        case "06", "19":
+            return "cloud.sleet.fill"
+        case "07", "21":
+            return "cloud.drizzle.fill"
+        case "08", "22":
+            return "cloud.rain.fill"
+        case "09", "10", "11", "12", "23", "24", "25":
+            return "cloud.heavyrain.fill"
+        case "13", "14", "15", "16", "17", "26", "27", "28":
+            return "cloud.snow.fill"
+        case "18", "32", "49", "57", "58":
+            return "cloud.fog.fill"
+        case "20", "29", "30", "31":
+            return isDay ? "sun.dust.fill" : "wind"
+        case "53", "54", "55", "56":
+            return isDay ? "sun.haze.fill" : "cloud.fog.fill"
+        default:
+            break
+        }
+
+        if text.contains("雷") || text.contains("雹") { return "cloud.bolt.rain.fill" }
+        if text.contains("雨夹雪") || text.contains("冻雨") { return "cloud.sleet.fill" }
+        if text.contains("雪") { return "cloud.snow.fill" }
+        if text.contains("暴雨") || text.contains("大雨") { return "cloud.heavyrain.fill" }
+        if text.contains("小雨") { return "cloud.drizzle.fill" }
+        if text.contains("阵雨") { return isDay ? "cloud.sun.rain.fill" : "cloud.moon.rain.fill" }
+        if text.contains("雨") { return "cloud.rain.fill" }
+        if text.contains("雾") { return "cloud.fog.fill" }
+        if text.contains("霾") { return isDay ? "sun.haze.fill" : "cloud.fog.fill" }
+        if text.contains("沙") || text.contains("尘") { return isDay ? "sun.dust.fill" : "wind" }
+        if text.contains("阴") { return "cloud.fill" }
+        if text.contains("多云") { return isDay ? "cloud.sun.fill" : "cloud.moon.fill" }
+        if text.contains("晴") { return isDay ? "sun.max.fill" : "moon.stars.fill" }
+        return nil
+    }
+
+    private static func symbolForWMO(code: Int, isDay: Bool) -> String {
+        switch code {
+        case 0:
+            return isDay ? "sun.max.fill" : "moon.stars.fill"
+        case 1, 2:
+            return isDay ? "cloud.sun.fill" : "cloud.moon.fill"
+        case 3:
+            return "cloud.fill"
+        case 45, 48:
+            return "cloud.fog.fill"
+        case 51, 53, 55, 61:
+            return "cloud.drizzle.fill"
+        case 56, 57, 66, 67:
+            return "cloud.sleet.fill"
+        case 63:
+            return "cloud.rain.fill"
+        case 65, 82:
+            return "cloud.heavyrain.fill"
+        case 71, 73, 75, 77, 85, 86:
+            return "cloud.snow.fill"
+        case 80, 81:
+            return isDay ? "cloud.sun.rain.fill" : "cloud.moon.rain.fill"
+        case 95, 96, 99:
+            return "cloud.bolt.rain.fill"
+        default:
+            return isDay ? "cloud.sun.fill" : "cloud.moon.fill"
+        }
+    }
+}
+
 // MARK: - Private Scalar Helpers
 
 private func strVal(_ any: Any?) -> String? {

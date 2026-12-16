@@ -124,7 +124,9 @@ struct LibraryView: View {
                 .padding(.bottom, 84)
             }
             .refreshable {
-                await library.reloadAll()
+                await Task { @MainActor in
+                    await library.reloadAll()
+                }.value
             }
 
             if let banner = library.bannerResult {

@@ -53,7 +53,7 @@ struct ExamScheduleView: View {
             }
             .padding(20)
         }
-        .refreshable { await store.refresh(force: true) }
+        .refreshable { await store.refreshFromUserAction() }
         .task { await store.refreshExamsIfNeeded() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("考试安排")
@@ -244,7 +244,9 @@ struct EmptyClassroomView: View {
             .padding(20)
         }
         .refreshable {
-            await reloadRooms(for: roomStore.mode, force: true)
+            await Task { @MainActor in
+                await reloadRooms(for: roomStore.mode, force: true)
+            }.value
         }
         .task {
             if roomStore.cdnRooms.isEmpty && roomStore.mode == .cdn {
@@ -639,7 +641,11 @@ struct LmsView: View {
             }
             .padding(20)
         }
-        .refreshable { await lms.refreshAll() }
+        .refreshable {
+            await Task { @MainActor in
+                await lms.refreshAll()
+            }.value
+        }
         .task {
             if !lms.isAuthenticated {
                 await lms.refreshAll()
@@ -895,7 +901,11 @@ struct LmsCourseDetailView: View {
             LmsActivityDetailSheet(lms: lms, brief: brief)
         }
         .task { await loadCourseData() }
-        .refreshable { await loadCourseData() }
+        .refreshable {
+            await Task { @MainActor in
+                await loadCourseData()
+            }.value
+        }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle(courseTitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -1190,7 +1200,11 @@ struct SchoolCalendarView: View {
             BellScheduleSheet()
         }
         .task { await calendarStore.loadIfNeeded(force: false) }
-        .refreshable { await calendarStore.loadIfNeeded(force: true) }
+        .refreshable {
+            await Task { @MainActor in
+                await calendarStore.loadIfNeeded(force: true)
+            }.value
+        }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("校历与作息")
         .navigationBarTitleDisplayMode(.inline)
