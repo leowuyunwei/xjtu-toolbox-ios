@@ -8,6 +8,7 @@ struct LibraryView: View {
 
     @State private var selectedSeatId: String?
     @State private var heatEnabled = false
+    @State private var cachedHeat: LibrarySeatComfort.HeatData?
     @State private var floorMapExpanded = false
     @State private var showFullscreenPlan = false
     @State private var showQRScanner = false
@@ -211,7 +212,14 @@ struct LibraryView: View {
             }
         }
         .task {
+            recomputeHeat()
             await library.ensureLoaded()
+        }
+        .onChange(of: heatEnabled) { _, _ in
+            recomputeHeat()
+        }
+        .onChange(of: library.planLayout) { _, _ in
+            recomputeHeat()
         }
         .onChange(of: library.selectedAreaCode) { _, _ in
             selectedSeatId = nil
@@ -679,7 +687,7 @@ struct LibraryView: View {
             .padding(24)
             .campusCard()
         } else if let layout = library.planLayout, let images = library.planImages {
-            let heat = heatEnabled ? LibrarySeatComfort.compute(seats: layout.seats) : nil
+            let heat = heatEnabled ? cachedHeat : nil
             let selectedSeat = layout.seats.first { $0.seatId == selectedSeatId }
             VStack(spacing: 0) {
                 ZStack(alignment: .topTrailing) {
@@ -735,6 +743,14 @@ struct LibraryView: View {
             .frame(height: 240)
             .campusCard()
         }
+    }
+
+    private func recomputeHeat() {
+        guard heatEnabled, let seats = library.planLayout?.seats else {
+            cachedHeat = nil
+            return
+        }
+        cachedHeat = LibrarySeatComfort.compute(seats: seats)
     }
 
     // MARK: - Seat List Section
@@ -1329,8 +1345,14 @@ private struct LibraryPlanFullscreenView: View {
     let onBook: (String) -> Void
     let onClose: () -> Void
 
+    @State private var cachedHeat: LibrarySeatComfort.HeatData?
+
+    private func recomputeHeat() {
+        cachedHeat = heatEnabled ? LibrarySeatComfort.compute(seats: layout.seats) : nil
+    }
+
     var body: some View {
-        let heat = heatEnabled ? LibrarySeatComfort.compute(seats: layout.seats) : nil
+        let heat = heatEnabled ? cachedHeat : nil
         let selectedSeat = layout.seats.first { $0.seatId == selectedSeatId }
 
         NavigationStack {
@@ -1358,6 +1380,9 @@ private struct LibraryPlanFullscreenView: View {
                 .padding(16)
                 .background(Color.campusSurface)
             }
+            .onAppear { recomputeHeat() }
+            .onChange(of: heatEnabled) { _, _ in recomputeHeat() }
+            .onChange(of: layout) { _, _ in recomputeHeat() }
             .navigationTitle(areaName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

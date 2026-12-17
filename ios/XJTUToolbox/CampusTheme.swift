@@ -204,7 +204,10 @@ enum CampusTheme {
     }
 
     static func accentColor(for phase: DayPhase = DayPhase.current()) -> Color {
-        Color(uiColor: palette(for: phase).accent)
+        Color(uiColor: dynamic(
+            light: { palette(for: phase).accent },
+            dark: { palette(for: phase).accentDark }
+        ))
     }
 
     static func glowColor(for phase: DayPhase = DayPhase.current()) -> Color {

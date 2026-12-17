@@ -212,7 +212,7 @@ struct HomeView: View {
                 Text(Date.now.formatted(.dateTime.month(.wide).day().weekday(.wide)))
                     .font(.subheadline)
                     .foregroundStyle(Color.campusMuted)
-                Text("交大校园助手")
+                Text("岱宗盒子")
                     .font(.system(size: 27, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.campusInk)
                 HStack(spacing: 6) {
@@ -946,7 +946,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.9"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.5"
     }
 }
 

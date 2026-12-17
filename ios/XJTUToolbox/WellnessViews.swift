@@ -14,17 +14,17 @@ struct ComfortNoteItem: Identifiable, Codable, Equatable, Hashable {
 enum CampusCareContent {
     static func greeting(now: Date = .now) -> (headline: String, subline: String, icon: String) {
         let cal = ExamCountdown.campusCalendar
-        let hour = cal.component(.hour, from: now)
-        switch hour {
-        case 5..<8:
+        let minute = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        switch minute {
+        case 300..<480:
             return ("早安，新的一天缓缓启程", "梧桐道还带着晨露，不急着赶路，先照顾好今天的自己。", "sunrise.fill")
-        case 8..<11:
+        case 480..<660:
             return ("上午好，保持自己的节奏", "一件事一件事慢慢来，专注当下就已经很棒了。", "sun.and.horizon.fill")
-        case 11..<14:
+        case 660..<840:
             return ("午间了，记得好好吃饭与小憩", "离开屏幕活动一下肩颈，给大脑留二十分钟空白。", "cup.and.saucer.fill")
-        case 14..<17:
+        case 840..<1020:
             return ("午后微光，累了就喘口气", "效率高低都会波动，允许自己偶尔停下来喝口水。", "sun.max.fill")
-        case 17..<21:
+        case 1020..<1170:
             return ("傍晚好，今天辛苦了", "腾飞塔与涵英楼的晚风刚好，把白天的紧绷慢慢卸下。", "sunset.fill")
         default:
             return ("夜深了，早点休息", "没做完的事可以留到明天，今晚你值得一场安心的睡眠。", "moon.stars.fill")
@@ -208,6 +208,14 @@ enum BreathingPattern: String, CaseIterable, Identifiable {
         }
     }
 
+    var shortTitle: String {
+        switch self {
+        case .relax478: "4-7-8"
+        case .box444: "4-4-4"
+        case .gentle46: "4-6"
+        }
+    }
+
     var subtitle: String {
         switch self {
         case .relax478: "吸气 4 秒 · 屏息 7 秒 · 慢呼 8 秒，适合焦虑失眠时平复心率"
@@ -247,7 +255,7 @@ struct BreathingSpaceView: View {
             VStack(spacing: 22) {
                 Picker("呼吸节奏", selection: $pattern) {
                     ForEach(BreathingPattern.allCases) { item in
-                        Text(item.title).tag(item)
+                        Text(item.shortTitle).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -255,11 +263,16 @@ struct BreathingSpaceView: View {
                     stopBreathing()
                 }
 
-                Text(pattern.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(Color.campusMuted)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12)
+                VStack(spacing: 4) {
+                    Text(pattern.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.campusInk)
+                    Text(pattern.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(Color.campusMuted)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 12)
 
                 ZStack {
                     Circle()
@@ -448,6 +461,7 @@ struct MoodJournalView: View {
     @State private var isFlyingAway = false
     @State private var releaseMessage: String?
     @State private var entries: [MoodJournalEntry] = []
+    @State private var pendingDeleteEntry: MoodJournalEntry?
 
     private static let entriesKey = "campus.moodEntries.v1"
 
@@ -483,6 +497,20 @@ struct MoodJournalView: View {
             .padding(20)
         }
         .onAppear(perform: loadEntries)
+        .alert("删除这条心情微记？", isPresented: Binding(
+            get: { pendingDeleteEntry != nil },
+            set: { if !$0 { pendingDeleteEntry = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDeleteEntry = nil }
+            Button("删除", role: .destructive) {
+                if let target = pendingDeleteEntry {
+                    pendingDeleteEntry = nil
+                    deleteEntry(id: target.id)
+                }
+            }
+        } message: {
+            Text("删除后无法恢复。")
+        }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("情绪树洞")
         .navigationBarTitleDisplayMode(.inline)
@@ -619,7 +647,7 @@ struct MoodJournalView: View {
                                 .font(.caption2)
                                 .foregroundStyle(Color.campusMuted)
                             Button {
-                                deleteEntry(id: entry.id)
+                                pendingDeleteEntry = entry
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.caption)
@@ -749,9 +777,74 @@ final class AmbientSoundController: ObservableObject {
 
     private var player: AVAudioPlayer?
     private var fadeStopTask: Task<Void, Never>?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    private var pausedByInterruption = false
+
+    init() {
+        let center = NotificationCenter.default
+        interruptionObserver = center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            let typeRaw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let optRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            Task { @MainActor [weak self] in
+                self?.handleAudioInterruption(typeRaw: typeRaw, optionsRaw: optRaw)
+            }
+        }
+        routeChangeObserver = center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor [weak self] in
+                self?.handleRouteChange(reasonRaw: reasonRaw)
+            }
+        }
+    }
 
     deinit {
+        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+        if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
         player?.stop()
+    }
+
+    private func handleAudioInterruption(typeRaw: UInt?, optionsRaw: UInt) {
+        guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        switch type {
+        case .began:
+            if isPlaying {
+                pausedByInterruption = true
+                player?.pause()
+                isPlaying = false
+            }
+        case .ended:
+            let opts = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+            if pausedByInterruption && opts.contains(.shouldResume) {
+                pausedByInterruption = false
+                let session = AVAudioSession.sharedInstance()
+                try? session.setActive(true)
+                if player?.play() == true {
+                    isPlaying = true
+                }
+            } else {
+                pausedByInterruption = false
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleRouteChange(reasonRaw: UInt?) {
+        guard let reasonRaw,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
+              reason == .oldDeviceUnavailable,
+              isPlaying else { return }
+        pausedByInterruption = false
+        stop(animated: false)
     }
 
     func togglePlay() {
@@ -832,8 +925,10 @@ struct RestPresetOption: Identifiable {
 
 struct MindfulFocusView: View {
     @StateObject private var audio = AmbientSoundController()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedMinutes: Int = 5
     @State private var remainingSeconds: Int = 5 * 60
+    @State private var targetEndDate: Date?
     @State private var timerActive = false
     @State private var timerTask: Task<Void, Never>?
 
@@ -857,6 +952,11 @@ struct MindfulFocusView: View {
                 presetSelectorCard
             }
             .padding(20)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                syncRemainingWithTargetEndDate()
+            }
         }
         .onDisappear {
             stopTimer()
@@ -1009,20 +1109,30 @@ struct MindfulFocusView: View {
         if remainingSeconds <= 0 {
             remainingSeconds = selectedMinutes * 60
         }
+        let endDate = Date().addingTimeInterval(TimeInterval(remainingSeconds))
+        targetEndDate = endDate
         timerTask = Task { @MainActor in
-            while !Task.isCancelled && timerActive && remainingSeconds > 0 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            while !Task.isCancelled && timerActive {
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled && timerActive else { break }
-                if remainingSeconds > 1 {
-                    remainingSeconds -= 1
-                } else {
-                    remainingSeconds = 0
+                let left = max(0, Int(ceil(endDate.timeIntervalSinceNow)))
+                remainingSeconds = left
+                if left <= 0 {
                     stopSession()
                     let gen = UINotificationFeedbackGenerator()
                     gen.notificationOccurred(.success)
                     break
                 }
             }
+        }
+    }
+
+    private func syncRemainingWithTargetEndDate() {
+        guard timerActive, let targetEndDate else { return }
+        let left = max(0, Int(ceil(targetEndDate.timeIntervalSinceNow)))
+        remainingSeconds = left
+        if left <= 0 {
+            stopSession()
         }
     }
 
@@ -1033,6 +1143,7 @@ struct MindfulFocusView: View {
 
     private func stopTimer() {
         timerActive = false
+        targetEndDate = nil
         timerTask?.cancel()
         timerTask = nil
     }
@@ -1041,6 +1152,7 @@ struct MindfulFocusView: View {
 // MARK: - 4. Campus Comfort Note Drawer (交大解忧签与收藏)
 
 struct CampusComfortNoteView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @State private var currentIndex: Int = CampusCareContent.initialNoteIndex()
     @State private var favoriteIds: Set<String> = []
 
@@ -1103,7 +1215,9 @@ struct CampusComfortNoteView: View {
                 .padding(24)
                 .background(
                     LinearGradient(
-                        colors: [Color.campusWarm, Color.campusPink],
+                        colors: colorScheme == .dark
+                            ? [Color(red: 0.64, green: 0.34, blue: 0.27), Color(red: 0.56, green: 0.23, blue: 0.37)]
+                            : [Color.campusWarm, Color.campusPink],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),

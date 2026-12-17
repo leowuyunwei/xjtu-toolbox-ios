@@ -96,15 +96,22 @@ enum XjtuBellTime {
         return "\(parts[0])-\(parts[1]) \(season)"
     }
 
+    private static let todayFormatterLock = NSLock()
+    private static let todayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = campusCalendar
+        formatter.timeZone = campusCalendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
     static func campusTodayString(offsetDays: Int = 0, now: Date = .now) -> String {
         let cal = campusCalendar
         let date = cal.date(byAdding: .day, value: offsetDays, to: now) ?? now
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = cal
-        formatter.timeZone = cal.timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        todayFormatterLock.lock()
+        defer { todayFormatterLock.unlock() }
+        return todayFormatter.string(from: date)
     }
 }
 
@@ -217,6 +224,8 @@ final class EmptyRoomStore: ObservableObject {
     private var memoryCdnCache: [String: Data] = [:]
     private var memoryDirectDayCache: [String: [EmptyRoomInfo]] = [:]
     private var cdnUnavailableDates: Set<String> = []
+    private var cdnLoadGeneration = 0
+    private var directLoadGeneration = 0
 
     init() {
         let pair = XjtuBellTime.currentRecommendedPair()
@@ -264,13 +273,17 @@ final class EmptyRoomStore: ObservableObject {
     }
 
     func loadCdnRooms(using api: CampusAPI, isAuthenticated: Bool, force: Bool = false) async {
+        cdnLoadGeneration += 1
+        let gen = cdnLoadGeneration
         isLoading = true
         errorMessage = nil
         requiresLoginForFullDay = false
         fullDayProgress = nil
         defer {
-            isLoading = false
-            fullDayProgress = nil
+            if gen == cdnLoadGeneration {
+                isLoading = false
+                fullDayProgress = nil
+            }
         }
 
         let targetCampus = selectedCampus
@@ -294,15 +307,18 @@ final class EmptyRoomStore: ObservableObject {
         if force || !cdnUnavailableDates.contains(targetDate) {
             do {
                 let rawData = try await fetchCdnDayData(date: targetDate, force: force)
+                guard gen == cdnLoadGeneration else { return }
                 let parsed = try parseCdnRooms(from: rawData, campus: targetCampus, building: targetBuilding)
                 cdnUnavailableDates.remove(targetDate)
                 cdnRooms = parsed
                 return
             } catch let err as CdnFetchError {
+                guard gen == cdnLoadGeneration else { return }
                 if case .notFound = err {
                     cdnUnavailableDates.insert(targetDate)
                 }
             } catch {
+                guard gen == cdnLoadGeneration else { return }
                 // Fall through to JWXT full-day timetable fallback
             }
         }
@@ -310,6 +326,7 @@ final class EmptyRoomStore: ObservableObject {
         // 2. Fallback: build the full 1...11 section timetable directly from JWXT `cxkxjs.do`
         let canTryJwxt = isAuthenticated || !SessionCookieVault.load().isEmpty || CampusCredentialVault.load() != nil
         guard canTryJwxt else {
+            guard gen == cdnLoadGeneration else { return }
             cdnRooms = []
             requiresLoginForFullDay = true
             return
@@ -321,8 +338,10 @@ final class EmptyRoomStore: ObservableObject {
                 buildingName: targetBuilding,
                 date: targetDate
             ) { [weak self] done, total in
-                self?.fullDayProgress = (done, total)
+                guard let self, self.cdnLoadGeneration == gen else { return }
+                self.fullDayProgress = (done, total)
             }
+            guard gen == cdnLoadGeneration else { return }
             cdnRooms = rooms
             if !rooms.isEmpty {
                 memoryDirectDayCache[directCacheKey] = rooms
@@ -330,9 +349,11 @@ final class EmptyRoomStore: ObservableObject {
             }
             await api.persistCookies()
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == cdnLoadGeneration else { return }
             cdnRooms = []
             requiresLoginForFullDay = true
         } catch {
+            guard gen == cdnLoadGeneration else { return }
             cdnRooms = []
             errorMessage = error.localizedDescription
         }
@@ -375,12 +396,19 @@ final class EmptyRoomStore: ObservableObject {
     }
 
     func loadDirectRooms(using api: CampusAPI) async {
+        directLoadGeneration += 1
+        let gen = directLoadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if gen == directLoadGeneration {
+                isLoading = false
+            }
+        }
 
         do {
             let codes = try await api.fetchDirectEmptyRoomCodes()
+            guard gen == directLoadGeneration else { return }
             directCampuses = codes.campuses.map { EmptyRoomCodeOption(name: $0.name, code: $0.code) }
             directBuildings = codes.buildings.map { EmptyRoomCodeOption(name: $0.name, code: $0.code) }
 
@@ -395,15 +423,18 @@ final class EmptyRoomStore: ObservableObject {
 
             let startSec = min(directStartSection, directEndSection)
             let endSec = max(directStartSection, directEndSection)
-            directRooms = try await api.queryDirectEmptyRooms(
+            let rooms = try await api.queryDirectEmptyRooms(
                 campusCode: selectedDirectCampusCode,
                 buildingCode: selectedDirectBuildingCode,
                 date: selectedDate,
                 startSection: startSec,
                 endSection: endSec
             )
+            guard gen == directLoadGeneration else { return }
+            directRooms = rooms
             await api.persistCookies()
         } catch {
+            guard gen == directLoadGeneration else { return }
             directRooms = []
             errorMessage = error.localizedDescription
         }
@@ -938,35 +969,51 @@ struct LmsBulletinItem: Identifiable, Codable, Equatable {
 }
 
 enum LmsTimeFormatter {
+    private static let lock = NSLock()
+    private static let isoFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let fallbackFormatters: [DateFormatter] = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm:ss"].map { fmt in
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        f.dateFormat = fmt
+        return f
+    }
+    private static let displayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
+
     static func parseInstant(_ raw: String?) -> Date? {
         guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         if let bracket = text.firstIndex(of: "[") {
             text = String(text[..<bracket])
         }
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        lock.lock()
+        defer { lock.unlock() }
         if let d = isoFrac.date(from: text) { return d }
-
-        let isoPlain = ISO8601DateFormatter()
-        isoPlain.formatOptions = [.withInternetDateTime]
         if let d = isoPlain.date(from: text) { return d }
-
-        let fallback = DateFormatter()
-        fallback.locale = Locale(identifier: "en_US_POSIX")
-        fallback.timeZone = TimeZone(identifier: "Asia/Shanghai")
-        for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm:ss"] {
-            fallback.dateFormat = fmt
-            if let d = fallback.date(from: text) { return d }
+        for formatter in fallbackFormatters {
+            if let d = formatter.date(from: text) { return d }
         }
         return nil
     }
 
     static func formatCampusDateTime(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        return displayFormatter.string(from: date)
     }
 
     static func remainingLabel(until deadline: Date, now: Date = .now) -> String {

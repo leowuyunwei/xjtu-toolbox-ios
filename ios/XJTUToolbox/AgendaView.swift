@@ -433,12 +433,24 @@ struct AgendaView: View {
         }
     }
 
-    private static func fullDateLabel(_ date: Date) -> String {
+    private static let fullDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.timeZone = ExamCountdown.campusCalendar.timeZone
         formatter.dateFormat = "yyyy年M月d日 EEEE"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private static let shortWeekdayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.timeZone = ExamCountdown.campusCalendar.timeZone
+        formatter.dateFormat = "M月d日 EEEE"
+        return formatter
+    }()
+
+    private static func fullDateLabel(_ date: Date) -> String {
+        fullDateFormatter.string(from: date)
     }
 
     private static func relativeDayHeader(_ date: Date) -> String {
@@ -446,11 +458,7 @@ struct AgendaView: View {
         let today = cal.startOfDay(for: .now)
         let target = cal.startOfDay(for: date)
         let diff = cal.dateComponents([.day], from: today, to: target).day ?? 0
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.timeZone = cal.timeZone
-        formatter.dateFormat = "M月d日 EEEE"
-        let base = formatter.string(from: date)
+        let base = shortWeekdayFormatter.string(from: date)
         switch diff {
         case 0: return "今天 · \(base)"
         case 1: return "明天 · \(base)"
@@ -597,7 +605,9 @@ struct CustomEventEditorSheet: View {
                         DatePicker("开始时间", selection: $startTime, displayedComponents: .hourAndMinute)
                             .onChange(of: startTime) { _, newStart in
                                 if endTime < newStart {
-                                    endTime = newStart.addingTimeInterval(3600)
+                                    let cal = ExamCountdown.campusCalendar
+                                    let dayEnd = cal.date(bySettingHour: 23, minute: 59, second: 0, of: newStart) ?? newStart
+                                    endTime = min(dayEnd, newStart.addingTimeInterval(3600))
                                 }
                             }
                         DatePicker("结束时间", selection: $endTime, displayedComponents: .hourAndMinute)
@@ -647,6 +657,7 @@ struct CustomEventEditorSheet: View {
                 }
             }
             .navigationTitle(existingEvent == nil ? "新建日程" : "编辑日程")
+            .environment(\.timeZone, ExamCountdown.campusCalendar.timeZone)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
