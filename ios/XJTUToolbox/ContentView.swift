@@ -461,10 +461,14 @@ private struct HomeUrgentLmsCard: View {
 
 struct ScheduleView: View {
     @EnvironmentObject private var store: CampusStore
+    @AppStorage("campus.scheduleViewMode.v1") private var viewMode: Int = 0
     @State private var weekday = ExamCountdown.campusCalendar.component(.weekday, from: .now).mapToMondayFirst
     @State private var selectedWeek: Int?
     @State private var showCreateEventSheet = false
     @State private var showExtrasSheet = false
+    @State private var selectedCourse: Course?
+    @State private var exportedIcsFile: ExportedIcsFile?
+    @State private var exportError: String?
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
     private var effectiveWeek: Int {
@@ -522,19 +526,27 @@ struct ScheduleView: View {
                     }
                 }
 
-                HStack(spacing: 0) {
-                    ForEach(1...7, id: \.self) { day in
-                        Button { weekday = day } label: {
-                            VStack(spacing: 8) {
-                                Text(weekdays[day - 1]).font(.subheadline.weight(.semibold))
-                                Circle().fill(weekday == day ? Color.campusBlue : Color.clear).frame(width: 5, height: 5)
+                Picker("课表视图", selection: $viewMode) {
+                    Text("周课表").tag(0)
+                    Text("按日列表").tag(1)
+                }
+                .pickerStyle(.segmented)
+
+                if viewMode == 1 {
+                    HStack(spacing: 0) {
+                        ForEach(1...7, id: \.self) { day in
+                            Button { weekday = day } label: {
+                                VStack(spacing: 8) {
+                                    Text(weekdays[day - 1]).font(.subheadline.weight(.semibold))
+                                    Circle().fill(weekday == day ? Color.campusBlue : Color.clear).frame(width: 5, height: 5)
+                                }
+                                .foregroundStyle(weekday == day ? Color.campusBlue : Color.campusMuted)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(weekday == day ? Color.campusBlue.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
                             }
-                            .foregroundStyle(weekday == day ? Color.campusBlue : Color.campusMuted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(weekday == day ? Color.campusBlue.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
 
@@ -563,8 +575,12 @@ struct ScheduleView: View {
                     .buttonStyle(.plain)
                 }
 
+                if let exportError {
+                    InlineMessage(text: exportError, icon: "exclamationmark.triangle.fill")
+                }
+
                 HStack {
-                    Text("第 \(effectiveWeek) 周 · 星期\(weekdays[weekday - 1])")
+                    Text(viewMode == 0 ? "第 \(effectiveWeek) 周 · 周课表" : "第 \(effectiveWeek) 周 · 星期\(weekdays[weekday - 1])")
                         .font(.title3.bold())
                         .foregroundStyle(Color.campusInk)
                     Spacer()
@@ -576,6 +592,7 @@ struct ScheduleView: View {
                     .disabled(store.isLoading)
                 }
 
+                let weekCourses = store.courses.filter { $0.isActive(in: effectiveWeek) }
                 let dayCourses = store.courses(on: weekday, week: effectiveWeek)
 
                 if !store.isAuthenticated {
@@ -586,11 +603,27 @@ struct ScheduleView: View {
                     EmptyState(icon: "calendar.badge.exclamationmark", title: "无法确定当前教学周", detail: "请下拉刷新，或点击上方周次条手动浏览对应周课表。")
                 } else if store.currentWeek == 0 && selectedWeek == nil {
                     EmptyState(icon: "calendar", title: "当前不在授课周", detail: "学期尚未开始或已放假，可点击上方周次条预览任意教学周课表。")
+                } else if viewMode == 0 {
+                    if weekCourses.isEmpty {
+                        EmptyState(icon: "calendar", title: "第 \(effectiveWeek) 周暂无排课", detail: "可点击上方周次条切换其他教学周，或查看右上角「未排课」记录。")
+                    } else {
+                        WeeklyScheduleGridView(
+                            courses: weekCourses,
+                            week: effectiveWeek,
+                            termMonday: store.termMondayDate(),
+                            onSelectCourse: { selectedCourse = $0 }
+                        )
+                    }
                 } else if dayCourses.isEmpty {
                     EmptyState(icon: "calendar", title: "第 \(effectiveWeek) 周星期\(weekdays[weekday - 1])没有排课", detail: "可切换其他星期或周次查看。")
                 } else {
                     ForEach(dayCourses) { course in
-                        CourseRow(course: course)
+                        Button {
+                            selectedCourse = course
+                        } label: {
+                            CourseRow(course: course)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
 
@@ -617,6 +650,26 @@ struct ScheduleView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 12) {
+                    Button {
+                        exportError = nil
+                        do {
+                            let url = try ScheduleICSExporter.exportURL(
+                                courses: store.courses,
+                                exams: store.exams,
+                                termMonday: store.termMondayDate(),
+                                termCode: store.termCode,
+                                totalWeeks: store.totalWeeks
+                            )
+                            exportedIcsFile = ExportedIcsFile(url: url)
+                        } catch {
+                            exportError = error.localizedDescription
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .disabled(store.courses.isEmpty && store.exams.isEmpty)
+                    .accessibilityLabel("导出 ICS 日历")
+
                     NavigationLink(destination: AgendaView()) {
                         Label("日程", systemImage: "list.bullet.rectangle.portrait")
                     }
@@ -639,6 +692,12 @@ struct ScheduleView: View {
         }
         .sheet(isPresented: $showExtrasSheet) {
             ScheduleExtrasSheet(changes: store.scheduleChanges, unscheduled: store.unscheduledCourses)
+        }
+        .sheet(item: $selectedCourse) { course in
+            CourseDetailSheet(course: course, scheduleChanges: store.scheduleChanges, lms: store.lms)
+        }
+        .sheet(item: $exportedIcsFile) { file in
+            ActivityShareSheet(activityItems: [file.url])
         }
     }
 }

@@ -120,9 +120,37 @@ struct Course: Identifiable, Codable, Equatable {
         return result
     }
 
+    func activeWeeks(maxWeek: Int = 24) -> [Int] {
+        let bits = weekBits.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !bits.isEmpty, bits.allSatisfy({ $0 == "0" || $0 == "1" }) {
+            return bits.enumerated().compactMap { idx, ch in
+                let week = idx + 1
+                return (ch == "1" && week <= maxWeek) ? week : nil
+            }
+        }
+        return Self.weeks(from: weeksText).filter { (1...maxWeek).contains($0) }.sorted()
+    }
+
+    private static let coursePalette: [Color] = [
+        Color.campusCourseBlue,
+        Color.campusTeal,
+        Color.campusPurple,
+        Color.campusGreen,
+        Color.campusOrange,
+        Color.campusPink,
+        Color.campusSage,
+        Color(red: 0.35, green: 0.45, blue: 0.85)
+    ]
+
     var color: Color {
-        let palette: [Color] = [Color.campusCourseBlue, Color.campusOrange, Color.campusPurple, Color.campusGreen, Color.campusPink]
-        return palette[max(0, (weekday - 1) % palette.count)]
+        let key = courseCode.isEmpty ? name : courseCode
+        var hash: UInt64 = 14695981039346656037
+        for byte in key.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        let idx = Int(hash % UInt64(Self.coursePalette.count))
+        return Self.coursePalette[idx]
     }
 }
 
@@ -1228,6 +1256,24 @@ final class CampusStore: ObservableObject {
         formatter.timeZone = ExamCountdown.campusCalendar.timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.string(from: date)
+    }
+
+    func termMondayDate() -> Date? {
+        let cal = ExamCountdown.campusCalendar
+        if let rawStart = termStartDate, let startDate = ExamCountdown.parseDate(rawStart) {
+            let startDay = cal.startOfDay(for: startDate)
+            let wd = cal.component(.weekday, from: startDay)
+            let daysSinceMonday = (wd + 5) % 7
+            return cal.date(byAdding: .day, value: -daysSinceMonday, to: startDay)
+        }
+        if let cw = currentWeek, cw > 0 {
+            let today = cal.startOfDay(for: .now)
+            let wdToday = cal.component(.weekday, from: today)
+            let todayMondayOffset = (wdToday + 5) % 7
+            guard let thisMonday = cal.date(byAdding: .day, value: -todayMondayOffset, to: today) else { return nil }
+            return cal.date(byAdding: .day, value: -(cw - 1) * 7, to: thisMonday)
+        }
+        return nil
     }
 
     func teachingWeek(for date: Date) -> Int? {

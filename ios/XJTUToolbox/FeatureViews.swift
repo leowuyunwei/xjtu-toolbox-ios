@@ -66,6 +66,9 @@ struct GradeView: View {
     @EnvironmentObject private var store: CampusStore
     @State private var selectedTerm: String = "ALL"
     @State private var expandedIds: Set<String> = []
+    @State private var searchText: String = ""
+    @State private var sortOption: GradeSortOption = .defaultOrder
+    @State private var showSimulator = false
 
     private var availableTerms: [String] {
         var seen = Set<String>()
@@ -79,11 +82,42 @@ struct GradeView: View {
         return result.sorted(by: >)
     }
 
-    private var displayedGrades: [Grade] {
+    private var termScopedGrades: [Grade] {
         if selectedTerm == "ALL" {
             return store.grades
         }
         return store.grades.filter { $0.termCode == selectedTerm }
+    }
+
+    private var displayedGrades: [Grade] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = q.isEmpty ? termScopedGrades : termScopedGrades.filter { g in
+            g.name.localizedCaseInsensitiveContains(q)
+                || g.courseCode.localizedCaseInsensitiveContains(q)
+                || g.category.localizedCaseInsensitiveContains(q)
+                || g.score.localizedCaseInsensitiveContains(q)
+        }
+        switch sortOption {
+        case .defaultOrder:
+            return filtered
+        case .pointsDesc:
+            return filtered.sorted { lhs, rhs in
+                if lhs.points != rhs.points { return lhs.points > rhs.points }
+                return (lhs.numericScore ?? -1) > (rhs.numericScore ?? -1)
+            }
+        case .scoreDesc:
+            return filtered.sorted { lhs, rhs in
+                let ls = lhs.numericScore ?? -1
+                let rs = rhs.numericScore ?? -1
+                if ls != rs { return ls > rs }
+                return lhs.points > rhs.points
+            }
+        case .creditsDesc:
+            return filtered.sorted { lhs, rhs in
+                if lhs.credits != rhs.credits { return lhs.credits > rhs.credits }
+                return lhs.points > rhs.points
+            }
+        }
     }
 
     private var filteredGPA: Double {
@@ -149,10 +183,43 @@ struct GradeView: View {
             }
             .padding(20)
         }
+        .searchable(text: $searchText, prompt: "搜索课程名、课程号或类别")
         .refreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("成绩与 GPA")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 12) {
+                    Menu {
+                        ForEach(GradeSortOption.allCases) { option in
+                            Button {
+                                sortOption = option
+                            } label: {
+                                if sortOption == option {
+                                    Label(option.label, systemImage: "checkmark")
+                                } else {
+                                    Text(option.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                    }
+                    .accessibilityLabel("成绩排序")
+
+                    Button {
+                        showSimulator = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel("GPA 模拟")
+                }
+            }
+        }
+        .sheet(isPresented: $showSimulator) {
+            GpaSimulatorSheet(grades: store.grades)
+        }
     }
 
     private var summaryHeaderCard: some View {
