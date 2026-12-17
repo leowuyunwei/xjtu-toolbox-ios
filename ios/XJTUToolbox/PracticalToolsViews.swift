@@ -1705,8 +1705,9 @@ private struct IdentifiableURL: Identifiable {
     let url: URL
 }
 
-private struct SharedSessionWebSheet: View {
+struct SharedSessionWebSheet: View {
     let url: URL
+    var title: String? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var isPageLoading = true
     @State private var pageError: String?
@@ -1741,7 +1742,7 @@ private struct SharedSessionWebSheet: View {
                 )
                 .ignoresSafeArea(edges: .bottom)
             }
-            .navigationTitle(url.host ?? "校园网页")
+            .navigationTitle(title ?? url.host ?? "校园网页")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {

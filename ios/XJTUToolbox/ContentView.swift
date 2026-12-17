@@ -757,6 +757,8 @@ struct ToolsView: View {
                     HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
                     HomeServiceLink(title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, destination: CampusBusView(busStore: store.bus))
                     HomeServiceLink(title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, destination: CampusYellowPageView(store: store.yellowPage))
+                    HomeServiceLink(title: "学生评教", subtitle: "QMS 一键评教与撤回", icon: "star.bubble.fill", color: Color.campusBlue, destination: CourseEvaluationView(evalStore: store.evaluation))
+                    HomeServiceLink(title: "教师主页", subtitle: "学院师资与研究方向", icon: "person.text.rectangle.fill", color: Color.campusTeal, destination: FacultySearchView(facultyStore: store.faculty))
                     HomeServiceLink(title: "WebVPN 工具", subtitle: "校外访问转换", icon: "network.badge.shield.half.filled", color: Color.campusPurple, destination: WebVPNToolView())
                     HomeServiceLink(title: "校园卡", subtitle: "余额·流水·付款码", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                 }
