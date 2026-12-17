@@ -20,6 +20,7 @@ enum CampusHTTPConstants {
 final class CampusCookieJar: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String: HTTPCookie] = [:]
+    private var removedKeys: Set<String> = []
 
     static func normalizedPath(_ rawPath: String) -> String {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,12 +44,15 @@ final class CampusCookieJar: @unchecked Sendable {
         defer { lock.unlock() }
         if cookie.value.isEmpty {
             storage.removeValue(forKey: key)
+            removedKeys.insert(key)
             return
         }
         if let exp = cookie.expiresDate, exp <= now {
             storage.removeValue(forKey: key)
+            removedKeys.insert(key)
             return
         }
+        removedKeys.remove(key)
         storage[key] = cookie
     }
 
@@ -73,6 +77,7 @@ final class CampusCookieJar: @unchecked Sendable {
                 let key = Self.jarKey(for: cookie)
                 lock.lock()
                 storage.removeValue(forKey: key)
+                removedKeys.insert(key)
                 lock.unlock()
                 continue
             }
@@ -128,7 +133,16 @@ final class CampusCookieJar: @unchecked Sendable {
     func clear() {
         lock.lock()
         storage.removeAll()
+        removedKeys.removeAll()
         lock.unlock()
+    }
+
+    func drainRemovedKeys() -> Set<String> {
+        lock.lock()
+        let snapshot = removedKeys
+        removedKeys.removeAll()
+        lock.unlock()
+        return snapshot
     }
 
     private static func domainMatches(requestHost: String, cookieDomain: String) -> Bool {
@@ -445,7 +459,7 @@ enum CasLoginPages {
                 guard let r = Range(m.range, in: html) else { continue }
                 let tag = String(html[r])
                 let inputType = attributeValue(in: tag, named: "type")?.lowercased() ?? ""
-                guard inputType == "radio" || inputType == "hidden" else { continue }
+                guard inputType == "radio" else { continue }
                 if let value = attributeValue(in: tag, named: "value"), !value.isEmpty {
                     choices.append(CasAccountChoice(name: value, label: value))
                 }
@@ -501,13 +515,17 @@ final class CasAuthClient {
     private var mfaEnabled: Bool = true
     private var failCount: Int = 0
     private var username: String = ""
+    private var rawPassword: String = ""
     private var encryptedPassword: String = ""
     private var fpVisitorId: String = ""
     private var cachedRsaPublicKey: String?
+    private var usedCachedRsaKey = false
     private var preferredAccountType: String = "undergraduate"
     private var chooseAccountHTML: String?
     private var lastMfaState: String = ""
     private var lastMfaRequired: Bool = false
+
+    var latestRsaPublicKey: String? { cachedRsaPublicKey }
 
     init() {
         let delegate = CampusRedirectDelegate(cookieJar: cookieJar)
@@ -527,8 +545,9 @@ final class CasAuthClient {
 
     // MARK: - Cookie Synchronization
 
-    func syncCookiesFromSystem() async {
+    func syncCookiesFromSystem(allowWebKit: Bool = true) async {
         cookieJar.setCookies(SessionCookieVault.load())
+        guard allowWebKit else { return }
         let wkCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
         }
@@ -536,15 +555,18 @@ final class CasAuthClient {
     }
 
     @discardableResult
-    func exportCookiesToSystem() async -> [HTTPCookie] {
+    func exportCookiesToSystem(allowWebKit: Bool = true) async -> [HTTPCookie] {
         let raw = cookieJar.allCookies()
         let promoted = SessionCookieVault.promoteSessionCookies(raw)
-        if !promoted.isEmpty {
-            SessionCookieVault.save(promoted)
-            let wkStore = WKWebsiteDataStore.default().httpCookieStore
-            for cookie in promoted {
-                await withCheckedContinuation { continuation in
-                    wkStore.setCookie(cookie) { continuation.resume() }
+        let removedKeys = cookieJar.drainRemovedKeys()
+        if !promoted.isEmpty || !removedKeys.isEmpty {
+            SessionCookieVault.save(promoted, removingKeys: removedKeys)
+            if allowWebKit {
+                let wkStore = WKWebsiteDataStore.default().httpCookieStore
+                for cookie in promoted {
+                    await withCheckedContinuation { continuation in
+                        wkStore.setCookie(cookie) { continuation.resume() }
+                    }
                 }
             }
         }
@@ -556,7 +578,7 @@ final class CasAuthClient {
     /// Silently re-authenticates CAS + JWXT using Keychain credentials and the trusted `fpVisitorId`.
     /// Never triggers SMS sending in the background; immediately stops if MFA, CAPTCHA, or
     /// invalid credentials are detected.
-    static func silentRenewJwxtSession() async -> Bool {
+    static func silentRenewJwxtSession(allowWebKit: Bool = true) async -> Bool {
         guard let saved = CampusCredentialVault.load(),
               saved.autoReloginEnabled,
               !saved.passwordInvalidated,
@@ -570,7 +592,8 @@ final class CasAuthClient {
             username: saved.username,
             password: saved.password,
             accountType: saved.accountType,
-            silent: true
+            silent: true,
+            allowWebKit: allowWebKit
         )
         switch result {
         case .success:
@@ -594,10 +617,11 @@ final class CasAuthClient {
         username rawUsername: String,
         password: String,
         accountType: String = "undergraduate",
-        silent: Bool = false
+        silent: Bool = false,
+        allowWebKit: Bool = true
     ) async -> CasAuthStepResult {
         if silent {
-            await syncCookiesFromSystem()
+            await syncCookiesFromSystem(allowWebKit: allowWebKit)
         } else {
             // Start interactive login with a clean cookie jar so stale or prior-account cookies
             // can never interfere with fresh authentication.
@@ -610,9 +634,11 @@ final class CasAuthClient {
         }
 
         self.username = cleanUser
+        self.rawPassword = password
         self.preferredAccountType = accountType
         self.fpVisitorId = CampusCredentialVault.stableFpVisitorId(for: cleanUser)
         self.cachedRsaPublicKey = CampusCredentialVault.validCachedRsaPublicKey(from: CampusCredentialVault.load())
+        self.usedCachedRsaKey = false
         self.chooseAccountHTML = nil
         self.failCount = 0
         self.lastMfaState = ""
@@ -642,13 +668,13 @@ final class CasAuthClient {
         // Already SSO authenticated without login form!
         if executionInput.isEmpty && entry.status < 400 {
             if entry.url.host?.lowercased() == "jwxt.xjtu.edu.cn" {
-                let cookies = await exportCookiesToSystem()
+                let cookies = await exportCookiesToSystem(allowWebKit: allowWebKit)
                 return .success(cookies)
             }
             if let postResult = await finishJwxtPostLogin(currentURL: entry.url, currentBody: entry.body, silent: silent) {
                 return postResult
             }
-            let cookies = await exportCookiesToSystem()
+            let cookies = await exportCookiesToSystem(allowWebKit: allowWebKit)
             return .success(cookies)
         }
 
@@ -699,7 +725,7 @@ final class CasAuthClient {
         }
 
         // Step 4: Submit login form
-        return await submitCredentialsForm(mfaState: mfaState, mfaRequired: false, trustAgent: true, captcha: "", silent: silent)
+        return await submitCredentialsForm(mfaState: mfaState, mfaRequired: false, trustAgent: true, captcha: "", silent: silent, allowWebKit: allowWebKit)
     }
 
     func fetchCaptchaImage() async -> Data? {
@@ -846,14 +872,15 @@ final class CasAuthClient {
         }
     }
 
-    func submitAccountChoice(label: String, trustAgent: Bool = true) async -> CasAuthStepResult {
+    func submitAccountChoice(label: String, trustAgent: Bool = true, silent: Bool = false, allowWebKit: Bool = true) async -> CasAuthStepResult {
         guard let html = chooseAccountHTML else {
             return .failure("当前无需选择账号类型。", invalidCredentials: false)
         }
         let execution = CasLoginPages.extractHiddenInput(html, name: "execution")
+        let targetURL = postURL.host?.lowercased() == "login.xjtu.edu.cn" ? postURL : Self.casLoginURL
         do {
             let resp = try await performFormPost(
-                url: Self.casLoginURL,
+                url: targetURL,
                 fields: [
                     "execution": execution,
                     "_eventId": "submit",
@@ -863,14 +890,10 @@ final class CasAuthClient {
                     "username": label,
                     "useDefault": "false"
                 ],
-                referer: Self.casLoginURL.absoluteString
+                referer: targetURL.absoluteString
             )
             chooseAccountHTML = nil
-            if let postResult = await finishJwxtPostLogin(currentURL: resp.url, currentBody: resp.body, silent: false) {
-                return postResult
-            }
-            let cookies = await exportCookiesToSystem()
-            return .success(cookies)
+            return await processLoginResponse(resp, silent: silent, allowWebKit: allowWebKit)
         } catch {
             return .failure("选择账号身份失败：\(error.localizedDescription)", invalidCredentials: false)
         }
@@ -883,7 +906,8 @@ final class CasAuthClient {
         mfaRequired: Bool,
         trustAgent: Bool,
         captcha: String,
-        silent: Bool
+        silent: Bool,
+        allowWebKit: Bool = true
     ) async -> CasAuthStepResult {
         let trustStr = mfaRequired ? (trustAgent ? "true" : "false") : ""
         do {
@@ -905,7 +929,7 @@ final class CasAuthClient {
                 ],
                 referer: postURL.absoluteString
             )
-            return await processLoginResponse(resp, silent: silent)
+            return await processLoginResponse(resp, silent: silent, allowWebKit: allowWebKit)
         } catch {
             return .failure("提交统一身份认证失败：\(error.localizedDescription)", invalidCredentials: false)
         }
@@ -913,7 +937,8 @@ final class CasAuthClient {
 
     private func processLoginResponse(
         _ resp: (status: Int, url: URL, body: String),
-        silent: Bool
+        silent: Bool,
+        allowWebKit: Bool = true
     ) async -> CasAuthStepResult {
         // Refresh execution token if CAS returned a new login page so captcha/retry submissions stay valid.
         let freshExec = CasLoginPages.extractHiddenInput(resp.body, name: "execution")
@@ -923,6 +948,21 @@ final class CasAuthClient {
         }
 
         if resp.status == 401 {
+            if usedCachedRsaKey, !rawPassword.isEmpty, !executionInput.isEmpty {
+                cachedRsaPublicKey = nil
+                usedCachedRsaKey = false
+                if let reEncrypted = try? await encryptPassword(rawPassword) {
+                    encryptedPassword = reEncrypted
+                    return await submitCredentialsForm(
+                        mfaState: lastMfaState,
+                        mfaRequired: lastMfaRequired,
+                        trustAgent: true,
+                        captcha: "",
+                        silent: silent,
+                        allowWebKit: allowWebKit
+                    )
+                }
+            }
             failCount += 1
             return .failure("学号或密码错误，请检查后重试。", invalidCredentials: true)
         }
@@ -934,8 +974,24 @@ final class CasAuthClient {
                 let img = silent ? nil : await fetchCaptchaImage()
                 return .requireCaptcha(img)
             }
-            let badCreds = alert.contains("密码") || alert.contains("用户名") || alert.contains("账号") || lowered.contains("invalid")
-            return .failure(alert, invalidCredentials: badCreds)
+            let isLockoutOrTransient = alert.contains("锁定") || alert.contains("冻结") || alert.contains("频繁") || alert.contains("稍后")
+            let rawBadCreds = !isLockoutOrTransient && (alert.contains("密码") || alert.contains("用户名") || alert.contains("账号") || lowered.contains("invalid"))
+            if rawBadCreds, usedCachedRsaKey, !rawPassword.isEmpty, !executionInput.isEmpty {
+                cachedRsaPublicKey = nil
+                usedCachedRsaKey = false
+                if let reEncrypted = try? await encryptPassword(rawPassword) {
+                    encryptedPassword = reEncrypted
+                    return await submitCredentialsForm(
+                        mfaState: lastMfaState,
+                        mfaRequired: lastMfaRequired,
+                        trustAgent: true,
+                        captcha: "",
+                        silent: silent,
+                        allowWebKit: allowWebKit
+                    )
+                }
+            }
+            return .failure(alert, invalidCredentials: rawBadCreds)
         }
 
         if CasLoginPages.isSafetyVerifyPage(resp.body) {
@@ -954,7 +1010,7 @@ final class CasAuthClient {
             if silent {
                 let targetKeyword = preferredAccountType == "postgraduate" ? "研究" : "本科"
                 if let picked = choices.first(where: { $0.name.contains(targetKeyword) }) ?? choices.first {
-                    return await submitAccountChoice(label: picked.label, trustAgent: true)
+                    return await submitAccountChoice(label: picked.label, trustAgent: true, silent: true, allowWebKit: allowWebKit)
                 }
             }
             return .requireAccountChoice(choices)
@@ -968,14 +1024,14 @@ final class CasAuthClient {
                 let img = silent ? nil : await fetchCaptchaImage()
                 return .requireCaptcha(img)
             }
-            return .failure("登录未通过，请确认学号与密码正确。", invalidCredentials: true)
+            return .failure("登录未通过，请确认学号与密码正确。", invalidCredentials: false)
         }
 
         if let postResult = await finishJwxtPostLogin(currentURL: resp.url, currentBody: resp.body, silent: silent) {
             return postResult
         }
 
-        let cookies = await exportCookiesToSystem()
+        let cookies = await exportCookiesToSystem(allowWebKit: allowWebKit)
         return .success(cookies)
     }
 
@@ -1041,9 +1097,11 @@ final class CasAuthClient {
         let pem: String
         if let cached = cachedRsaPublicKey, !cached.isEmpty {
             pem = cached
+            usedCachedRsaKey = true
         } else {
             let fetched = try await fetchRsaPublicKey()
             cachedRsaPublicKey = fetched
+            usedCachedRsaKey = false
             pem = fetched
         }
 
@@ -1053,6 +1111,7 @@ final class CasAuthClient {
         } catch {
             let fresh = try await fetchRsaPublicKey()
             cachedRsaPublicKey = fresh
+            usedCachedRsaKey = false
             secKey = try parseRsaPublicKey(fresh)
         }
 

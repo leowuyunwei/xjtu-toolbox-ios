@@ -391,11 +391,13 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
             return
         }
 
-        // 3. Direct CAS login page -> check whether it's actually showing #loginForm (TGC expired) vs mid-redirect.
+        // 3. Direct CAS login page -> check whether it's actually showing the CAS form (TGC expired) vs mid-redirect.
         if abs.localizedCaseInsensitiveContains("login.xjtu.edu.cn/cas/login")
             || url.host?.lowercased() == "login.xjtu.edu.cn" {
             Task { @MainActor in
-                let hasLoginForm = (try? await webView.evaluateJavaScript("Boolean(document.getElementById('loginForm'))") as? Bool) ?? true
+                let hasLoginForm = (try? await webView.evaluateJavaScript(
+                    "Boolean(document.getElementById('loginForm') || document.getElementById('fm1') || document.querySelector('input[name=\"execution\"]') || document.querySelector('input[name=\"secState\"]'))"
+                ) as? Bool) ?? true
                 guard self.isNavigating else { return }
                 if hasLoginForm {
                     self.finishNavigation(.failure(CampusAPIError.loginRequired))
@@ -421,7 +423,7 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         if WebVPNCodec.isAtTargetSite(abs, targetHost: "rg.lib.xjtu.edu.cn") {
             Task { @MainActor in
                 let snippet = (try? await webView.evaluateJavaScript(
-                    "document.title + ' ' + (document.body ? document.body.innerText.slice(0, 200) : '') + (document.getElementById('loginForm') ? ' __CAS_FORM__' : '')"
+                    "document.title + ' ' + (document.body ? document.body.innerText.slice(0, 200) : '') + ((document.getElementById('loginForm') || document.getElementById('fm1') || document.querySelector('input[name=\"execution\"]')) ? ' __CAS_FORM__' : '')"
                 ) as? String) ?? ""
                 guard self.isNavigating else { return }
                 if snippet.contains("__CAS_FORM__") || snippet.contains("统一身份认证") {
@@ -1170,6 +1172,7 @@ final class LibraryStore: ObservableObject {
     @Published var highlightedSeatId: String?
 
     private var hasBootstrapped = false
+    private var floorGeneration = 0
     private var seatGeneration = 0
     private var planGeneration = 0
     private var planAreaCode: String?
@@ -1418,7 +1421,41 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    func resetForLogout() {
+        hasBootstrapped = false
+        floorGeneration += 1
+        seatGeneration += 1
+        planGeneration += 1
+        bannerDismissTask?.cancel()
+        bannerDismissTask = nil
+        myBooking = nil
+        myBookingKnown = false
+        myBookingFailed = false
+        isLoadingBooking = false
+        lastSeatSuggestion = nil
+        homeCampus = nil
+        requiresLogin = false
+        errorMessage = nil
+        bannerResult = nil
+        scanPrompt = nil
+        highlightedSeatId = nil
+        isBookingActionRunning = false
+        isLoading = false
+        isPlanLoading = false
+        seats = []
+        planLayout = nil
+        planImages = nil
+        planAreaCode = nil
+        floorPlan = nil
+        floorPlanForCode = nil
+        defaults.removeObject(forKey: Self.keyPendingHome)
+        defaults.removeObject(forKey: Self.keyLastBooked)
+        api.invalidateSession(resetNetworkProbe: true)
+    }
+
     func loadFloor(_ floorCode: String, preferArea: String? = nil, remember: Bool = true) async {
+        let gen = floorGeneration + 1
+        floorGeneration = gen
         selectedFloorCode = floorCode
         if remember {
             defaults.set(encodeScopedValue(floorCode, for: campus), forKey: Self.keyLastFloor)
@@ -1431,11 +1468,15 @@ final class LibraryStore: ObservableObject {
 
         do {
             var areas = try await api.getFloorAreas(floorCode: floorCode)
+            guard gen == floorGeneration else { return }
             if areas.isEmpty {
                 try? await Task.sleep(nanoseconds: 700_000_000)
+                guard gen == floorGeneration else { return }
                 areas = try await api.getFloorAreas(floorCode: floorCode)
+                guard gen == floorGeneration else { return }
             }
             if areas.isEmpty, let actual = try? await api.getCurrentCampus(), actual != campus {
+                guard gen == floorGeneration else { return }
                 applyCampus(actual)
                 defaults.set(actual.id, forKey: Self.keyCampus)
                 Task { await api.warmCampusAreas(actual) }
@@ -1465,10 +1506,12 @@ final class LibraryStore: ObservableObject {
             selectedAreaCode = chosen
             await loadAreaAsync(chosen, force: true)
         } catch CampusAPIError.loginRequired {
+            guard gen == floorGeneration else { return }
             requiresLogin = true
             isLoading = false
             errorMessage = "图书馆会话已过期，请重新登录。"
         } catch {
+            guard gen == floorGeneration else { return }
             floorAreas = []
             seats = []
             isLoading = false
@@ -1697,6 +1740,7 @@ final class LibraryStore: ObservableObject {
         areaOverride: String?,
         operation: @escaping (String) async -> LibraryBookResult
     ) {
+        guard !isBookingActionRunning else { return }
         let resolvedArea = areaOverride
             ?? (selectedAreaCode.isEmpty ? nil : selectedAreaCode)
             ?? guessLibraryAreaCode(seatId: seatId)
@@ -1707,6 +1751,7 @@ final class LibraryStore: ObservableObject {
         isBookingActionRunning = true
         bannerResult = nil
         Task {
+            defer { isBookingActionRunning = false }
             let result = await operation(area)
             showBanner(result)
             if result.success {
@@ -1714,9 +1759,6 @@ final class LibraryStore: ObservableObject {
                 defaults.set(record.encoded(), forKey: Self.keyLastBooked)
                 homeCampus = campus
                 defaults.removeObject(forKey: Self.keyPendingHome)
-            }
-            isBookingActionRunning = false
-            if result.success {
                 try? await Task.sleep(nanoseconds: 350_000_000)
             }
             await refreshAfterMutation()
@@ -1724,12 +1766,13 @@ final class LibraryStore: ObservableObject {
     }
 
     func executeBookingAction(label: String, url: String) {
+        guard !isBookingActionRunning else { return }
         isBookingActionRunning = true
         Task {
+            defer { isBookingActionRunning = false }
             let result = await api.executeAction(url)
             showBanner(LibraryBookResult(success: result.success, message: "\(label)：\(result.message)", finalURL: result.finalURL))
             await refreshAfterMutation()
-            isBookingActionRunning = false
         }
     }
 

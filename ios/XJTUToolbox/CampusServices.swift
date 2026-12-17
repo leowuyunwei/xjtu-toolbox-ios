@@ -636,7 +636,7 @@ final class SchoolCalendarStore: ObservableObject {
             holidays.sort { $0.startDate < $1.startDate }
 
             let totalDays = max(1, (cal.dateComponents([.day], from: startDate, to: endDate).day ?? 0) + 1)
-            let totalWeeks = max(1, totalDays / 7)
+            let totalWeeks = max(1, (totalDays + 6) / 7)
             let workDays = countWeekdays(from: startDate, to: endDate, calendar: cal)
             let year = (sem["year"] as? String) ?? ""
             let name = (sem["name"] as? String) ?? ""
@@ -755,14 +755,14 @@ struct LmsCourseItem: Identifiable, Codable, Equatable, Hashable {
     var termSortOrder: Int? {
         if let sc = semesterCode?.trimmingCharacters(in: .whitespacesAndNewlines), !sc.isEmpty {
             let parts = sc.split(separator: "-")
-            if let year = parts.first.flatMap({ Int($0) }) {
-                let term = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+            if parts.count >= 2, let year = Int(parts[0]), year >= 1900 {
+                let term = Int(parts[1]) ?? 0
                 return year * 100 + term
             }
         }
         if let ay = academicYearCode?.trimmingCharacters(in: .whitespacesAndNewlines), !ay.isEmpty {
             let parts = ay.split(separator: "-")
-            if let year = parts.first.flatMap({ Int($0) }) {
+            if let year = parts.first.flatMap({ Int($0) }), year >= 1900 {
                 let term = semesterCode.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
                 return year * 100 + term
             }
@@ -962,6 +962,18 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
         hasLoadedLmsPage = false
     }
 
+    func resetForLogout() {
+        cachedUserId = nil
+        hasLoadedLmsPage = false
+        didFallbackToCasEntry = false
+        navigationTimeoutTask?.cancel()
+        navigationTimeoutTask = nil
+        if isNavigating {
+            webView.stopLoading()
+            finishNavigation(.failure(CampusAPIError.loginRequired))
+        }
+    }
+
     private func ensureLmsSession(forceReload: Bool = false) async throws {
         if !forceReload, hasLoadedLmsPage, webView.url?.host == baseURL.host {
             return
@@ -992,7 +1004,9 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
 
         if url.host == "login.xjtu.edu.cn" || url.path.contains("/cas/login") {
             Task { @MainActor in
-                let hasLoginForm = (try? await webView.evaluateJavaScript("Boolean(document.getElementById('loginForm'))") as? Bool) ?? true
+                let hasLoginForm = (try? await webView.evaluateJavaScript(
+                    "Boolean(document.getElementById('loginForm') || document.getElementById('fm1') || document.querySelector('input[name=\"execution\"]') || document.querySelector('input[name=\"secState\"]'))"
+                ) as? Bool) ?? true
                 guard self.isNavigating else { return }
                 if hasLoginForm {
                     self.hasLoadedLmsPage = false
@@ -1050,6 +1064,15 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
                     self.finishNavigation(.failure(CampusAPIError.loginRequired))
                 }
             }
+            return
+        }
+
+        if !didFallbackToCasEntry {
+            didFallbackToCasEntry = true
+            startNavigationLoad(url: casEntryURL)
+        } else {
+            hasLoadedLmsPage = false
+            finishNavigation(.failure(CampusAPIError.loginRequired))
         }
     }
 
@@ -1401,6 +1424,8 @@ final class LmsStore: ObservableObject {
 
     private static let todosCacheKey = "campus.lms.todos.v1"
     private static let coursesCacheKey = "campus.lms.courses.v1"
+    private var sessionGeneration = 0
+    private var isSilentSyncing = false
 
     init() {
         if let td = UserDefaults.standard.data(forKey: Self.todosCacheKey),
@@ -1413,6 +1438,20 @@ final class LmsStore: ObservableObject {
         }
     }
 
+    func resetForLogout() {
+        sessionGeneration += 1
+        isLoading = false
+        isScanningDeadlines = false
+        isSilentSyncing = false
+        todos = []
+        courses = []
+        isAuthenticated = false
+        errorMessage = nil
+        UserDefaults.standard.removeObject(forKey: Self.todosCacheKey)
+        UserDefaults.standard.removeObject(forKey: Self.coursesCacheKey)
+        api.resetForLogout()
+    }
+
     func requestLogin() {
         onRequestLogin?()
     }
@@ -1423,12 +1462,17 @@ final class LmsStore: ObservableObject {
     }
 
     func refreshTodosSilently() async {
-        guard !isLoading else { return }
+        guard !isLoading, !isSilentSyncing else { return }
+        let gen = sessionGeneration
+        isSilentSyncing = true
+        defer { isSilentSyncing = false }
         do {
             let fetchedCourses = try await fetchCoursesWithSilentRenewal()
+            guard gen == sessionGeneration else { return }
             courses = fetchedCourses
             isAuthenticated = true
             let merged = await collectMergedPendingDDLs(courses: fetchedCourses)
+            guard gen == sessionGeneration else { return }
             todos = merged
             saveCache()
             await onPersistCookies?()

@@ -41,21 +41,31 @@ struct Course: Identifiable, Codable, Equatable {
         return Self.weeks(from: weeksText).contains(week)
     }
 
+    private static let weekSegmentRegex = try? NSRegularExpression(pattern: #"(\d+)(?:-(\d+))?(?:周)?(?:\(([单双])\))?"#)
+
     private static func weeks(from text: String) -> Set<Int> {
-        guard let regex = try? NSRegularExpression(pattern: #"(\d+)(?:-(\d+))?周(?:\(([单双])\))?"#) else { return [] }
-        let compact = text.replacingOccurrences(of: " ", with: "")
-        let range = NSRange(compact.startIndex..<compact.endIndex, in: compact)
+        guard let regex = weekSegmentRegex else { return [] }
+        let normalized = text
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "（", with: "(")
+            .replacingOccurrences(of: "）", with: ")")
+            .replacingOccurrences(of: "、", with: ",")
+        let tokens = normalized.split(separator: ",").map(String.init)
         var result = Set<Int>()
-        for match in regex.matches(in: compact, range: range) {
-            guard let startRange = Range(match.range(at: 1), in: compact),
-                  let startVal = Int(compact[startRange]) else { continue }
-            let endVal = Range(match.range(at: 2), in: compact).flatMap { Int(compact[$0]) } ?? startVal
-            let parity = Range(match.range(at: 3), in: compact).map { String(compact[$0]) }
-            guard endVal >= startVal else { continue }
-            for value in startVal...endVal {
-                if parity == "单" && value.isMultiple(of: 2) { continue }
-                if parity == "双" && !value.isMultiple(of: 2) { continue }
-                result.insert(value)
+        for token in (tokens.isEmpty ? [normalized] : tokens) {
+            let globalParity: String? = token.contains("(单)") ? "单" : (token.contains("(双)") ? "双" : nil)
+            let range = NSRange(token.startIndex..<token.endIndex, in: token)
+            for match in regex.matches(in: token, range: range) {
+                guard let startRange = Range(match.range(at: 1), in: token),
+                      let startVal = Int(token[startRange]) else { continue }
+                let endVal = Range(match.range(at: 2), in: token).flatMap { Int(token[$0]) } ?? startVal
+                let parity = Range(match.range(at: 3), in: token).map { String(token[$0]) } ?? globalParity
+                guard endVal >= startVal else { continue }
+                for value in startVal...endVal {
+                    if parity == "单" && value.isMultiple(of: 2) { continue }
+                    if parity == "双" && !value.isMultiple(of: 2) { continue }
+                    result.insert(value)
+                }
             }
         }
         return result
@@ -76,6 +86,7 @@ struct Grade: Identifiable, Codable, Equatable {
     var numericScore: Double? = nil
     let credits: Double
     let points: Double
+    var countsTowardGPA: Bool = true
     var regularScore: Double? = nil
     var regularRatio: String? = nil
     var finalScore: Double? = nil
@@ -86,6 +97,65 @@ struct Grade: Identifiable, Codable, Equatable {
 
     var hasDetailBreakdown: Bool {
         regularScore != nil || finalScore != nil || !category.isEmpty || !examProp.isEmpty || !courseCode.isEmpty
+    }
+
+    init(
+        name: String,
+        courseCode: String = "",
+        termCode: String,
+        score: String,
+        numericScore: Double? = nil,
+        credits: Double,
+        points: Double,
+        countsTowardGPA: Bool = true,
+        regularScore: Double? = nil,
+        regularRatio: String? = nil,
+        finalScore: Double? = nil,
+        finalRatio: String? = nil,
+        category: String = "",
+        examProp: String = "",
+        passed: Bool = true
+    ) {
+        self.name = name
+        self.courseCode = courseCode
+        self.termCode = termCode
+        self.score = score
+        self.numericScore = numericScore
+        self.credits = credits
+        self.points = points
+        self.countsTowardGPA = countsTowardGPA
+        self.regularScore = regularScore
+        self.regularRatio = regularRatio
+        self.finalScore = finalScore
+        self.finalRatio = finalRatio
+        self.category = category
+        self.examProp = examProp
+        self.passed = passed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        courseCode = try c.decodeIfPresent(String.self, forKey: .courseCode) ?? ""
+        termCode = try c.decode(String.self, forKey: .termCode)
+        score = try c.decode(String.self, forKey: .score)
+        numericScore = try c.decodeIfPresent(Double.self, forKey: .numericScore)
+        credits = try c.decode(Double.self, forKey: .credits)
+        points = try c.decode(Double.self, forKey: .points)
+        regularScore = try c.decodeIfPresent(Double.self, forKey: .regularScore)
+        regularRatio = try c.decodeIfPresent(String.self, forKey: .regularRatio)
+        finalScore = try c.decodeIfPresent(Double.self, forKey: .finalScore)
+        finalRatio = try c.decodeIfPresent(String.self, forKey: .finalRatio)
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
+        examProp = try c.decodeIfPresent(String.self, forKey: .examProp) ?? ""
+        passed = try c.decodeIfPresent(Bool.self, forKey: .passed) ?? true
+        if let decodedFlag = try c.decodeIfPresent(Bool.self, forKey: .countsTowardGPA) {
+            countsTowardGPA = decodedFlag
+        } else {
+            let trimmedScore = score.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isNonGpaLevel = ["通过", "合格", "免修", "缓考", "不通过", "不合格", "P", "NP"].contains(trimmedScore)
+            countsTowardGPA = !(isNonGpaLevel && points == 0 && numericScore == nil)
+        }
     }
 }
 
@@ -443,6 +513,8 @@ final class CampusStore: ObservableObject {
     private var activeRefreshTask: Task<Void, Never>?
     private var keepAliveLoopTask: Task<Void, Never>?
     private var lastKeepAliveAt: Date?
+    private var authGeneration = 0
+    private var activeBackgroundFlushTask: UIBackgroundTaskIdentifier = .invalid
 
     private static let cacheKey = "campus.snapshot.v2"
     private static let customEventsKey = "campus.customEvents.v1"
@@ -462,9 +534,10 @@ final class CampusStore: ObservableObject {
     }
 
     static func calculateGPA(for list: [Grade]) -> Double {
-        let credits = list.reduce(0.0) { $0 + $1.credits }
+        let eligible = list.filter { $0.countsTowardGPA && $0.credits > 0 }
+        let credits = eligible.reduce(0.0) { $0 + $1.credits }
         guard credits > 0 else { return 0 }
-        return list.reduce(0.0) { $0 + $1.points * $1.credits } / credits
+        return eligible.reduce(0.0) { $0 + $1.points * $1.credits } / credits
     }
 
     static func calculateWeightedScore(for list: [Grade]) -> Double? {
@@ -563,8 +636,12 @@ final class CampusStore: ObservableObject {
         exams = snap.exams
         termCode = snap.termCode
         termStartDate = snap.termStartDate
-        currentWeek = snap.currentWeek
         totalWeeks = max(1, snap.totalWeeks)
+        if let start = snap.termStartDate, !start.isEmpty {
+            currentWeek = teachingWeek(for: .now) ?? 0
+        } else {
+            currentWeek = snap.currentWeek
+        }
         lastUpdated = snap.lastUpdated
     }
 
@@ -618,6 +695,9 @@ final class CampusStore: ObservableObject {
         case .active:
             startKeepAliveLoop()
             refreshSavedAccountSummary()
+            if let start = termStartDate, !start.isEmpty {
+                currentWeek = teachingWeek(for: .now) ?? 0
+            }
             Task {
                 await self.refreshWeather(force: false)
             }
@@ -653,18 +733,23 @@ final class CampusStore: ObservableObject {
     }
 
     private func flushCookiesInBackgroundTask() {
-        var bgTask: UIBackgroundTaskIdentifier = .invalid
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "PersistCampusSessionCookies") {
-            if bgTask != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTask)
-                bgTask = .invalid
+        if activeBackgroundFlushTask != .invalid {
+            UIApplication.shared.endBackgroundTask(activeBackgroundFlushTask)
+            activeBackgroundFlushTask = .invalid
+        }
+        activeBackgroundFlushTask = UIApplication.shared.beginBackgroundTask(withName: "PersistCampusSessionCookies") { [weak self] in
+            Task { @MainActor in
+                guard let self, self.activeBackgroundFlushTask != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(self.activeBackgroundFlushTask)
+                self.activeBackgroundFlushTask = .invalid
             }
         }
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             await self.api.persistCookies()
-            if bgTask != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTask)
-                bgTask = .invalid
+            if self.activeBackgroundFlushTask != .invalid {
+                UIApplication.shared.endBackgroundTask(self.activeBackgroundFlushTask)
+                self.activeBackgroundFlushTask = .invalid
             }
         }
     }
@@ -706,7 +791,14 @@ final class CampusStore: ObservableObject {
     }
 
     func logout() async {
+        authGeneration += 1
+        activeRefreshTask?.cancel()
+        activeRefreshTask = nil
+        isLoading = false
+        isSyncingAfterLogin = false
         await api.clearAllSessionData()
+        lms.resetForLogout()
+        library.resetForLogout()
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
         courses = []
         grades = []
@@ -715,6 +807,7 @@ final class CampusStore: ObservableObject {
         termStartDate = nil
         currentWeek = nil
         lastUpdated = nil
+        lastKeepAliveAt = nil
         statusMessage = nil
         examStatusMessage = nil
         isAuthenticated = false
@@ -758,6 +851,7 @@ final class CampusStore: ObservableObject {
     /// Safety net when the user closes or swipes down the login sheet after authenticating in WebKit:
     /// harvests all cookies from `WKWebsiteDataStore.default()`, persists them, and refreshes Home if needed.
     func syncAfterLoginSheetDismissed() async {
+        guard !isSyncingAfterLogin else { return }
         let store = WKWebsiteDataStore.default().httpCookieStore
         let allCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             store.getAllCookies { continuation.resume(returning: $0) }
@@ -765,7 +859,7 @@ final class CampusStore: ObservableObject {
         let campusCookies = allCookies.filter { SessionCookieVault.isCampusDomain($0.domain) }
         guard !campusCookies.isEmpty else { return }
 
-        await api.persistCookies()
+        await api.importCookies(campusCookies)
 
         let recentlyRefreshed: Bool = {
             guard let updated = lastUpdated else { return false }
@@ -815,16 +909,19 @@ final class CampusStore: ObservableObject {
     }
 
     private func performRefresh() async {
+        let generation = authGeneration
         isLoading = true
         defer { isLoading = false }
         statusMessage = nil
 
         await api.restoreMissingCookiesIfNeeded()
+        guard generation == authGeneration, !Task.isCancelled else { return }
 
         let term: String
         do {
             term = try await api.currentTerm()
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard generation == authGeneration else { return }
             isAuthenticated = false
             refreshSavedAccountSummary()
             if CampusCredentialVault.load()?.passwordInvalidated == true {
@@ -836,10 +933,12 @@ final class CampusStore: ObservableObject {
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard generation == authGeneration else { return }
             statusMessage = "暂时无法连接教务系统：\(error.localizedDescription)"
             return
         }
 
+        guard generation == authGeneration, !Task.isCancelled else { return }
         termCode = term
         isAuthenticated = true
         lastKeepAliveAt = Date()
@@ -848,6 +947,7 @@ final class CampusStore: ObservableObject {
 
         do {
             let meta = try await api.termMeta(term: term)
+            guard generation == authGeneration else { return }
             currentWeek = meta.currentWeek
             totalWeeks = meta.totalWeeks
             termStartDate = meta.startDate
@@ -858,9 +958,12 @@ final class CampusStore: ObservableObject {
         }
 
         await api.persistCookies()
+        guard generation == authGeneration, !Task.isCancelled else { return }
 
         do {
-            courses = try await api.schedule(term: term)
+            let fetchedCourses = try await api.schedule(term: term)
+            guard generation == authGeneration else { return }
+            courses = fetchedCourses
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
@@ -868,7 +971,9 @@ final class CampusStore: ObservableObject {
         }
 
         do {
-            grades = try await api.grades()
+            let fetchedGrades = try await api.grades()
+            guard generation == authGeneration else { return }
+            grades = fetchedGrades
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
@@ -877,6 +982,7 @@ final class CampusStore: ObservableObject {
 
         do {
             let fetchedExams = try await api.exams(term: term)
+            guard generation == authGeneration else { return }
             exams = ExamCountdown.sorted(fetchedExams)
             examStatusMessage = nil
         } catch where CampusAPI.isCancellationError(error) {
@@ -885,6 +991,7 @@ final class CampusStore: ObservableObject {
             examStatusMessage = "考试安排同步失败：\(error.localizedDescription)"
         }
 
+        guard generation == authGeneration, !Task.isCancelled else { return }
         await api.persistCookies()
         lastUpdated = Date()
         saveCachedSnapshot()

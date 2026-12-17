@@ -461,7 +461,7 @@ private struct HomeUrgentLmsCard: View {
 
 struct ScheduleView: View {
     @EnvironmentObject private var store: CampusStore
-    @State private var weekday = Calendar.current.component(.weekday, from: .now).mapToMondayFirst
+    @State private var weekday = ExamCountdown.campusCalendar.component(.weekday, from: .now).mapToMondayFirst
     @State private var selectedWeek: Int?
     @State private var showCreateEventSheet = false
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
@@ -543,7 +543,7 @@ struct ScheduleView: View {
                         .foregroundStyle(Color.campusInk)
                     Spacer()
                     Button {
-                        Task { await store.refresh(force: true) }
+                        Task { await store.refreshFromUserAction() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -752,7 +752,7 @@ struct ProfileView: View {
                     ProfileRow(icon: "calendar", title: "教务信息", detail: store.isAuthenticated ? "已同步课表、成绩与考试" : "尚未登录")
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: LmsView(lms: store.lms)) {
-                        ProfileRow(icon: "book.pages.fill", title: "思源学堂", detail: store.lms.isAuthenticated ? "待办 \(store.lms.todos.count) 项 · 课程 \(store.lms.courses.count) 门" : "查看作业与课程", showsChevron: true)
+                        ProfileLmsRow(lms: store.lms)
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: LibraryView(library: store.library)) {
@@ -764,7 +764,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v0.3.8", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v\(AppMetadata.shortVersion)", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -852,6 +852,25 @@ private struct AppearanceSettingsCard: View {
     }
 }
 
+private enum AppMetadata {
+    static var shortVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.9"
+    }
+}
+
+private struct ProfileLmsRow: View {
+    @ObservedObject var lms: LmsStore
+
+    var body: some View {
+        ProfileRow(
+            icon: "book.pages.fill",
+            title: "思源学堂",
+            detail: lms.isAuthenticated ? "待办 \(lms.todos.count) 项 · 课程 \(lms.courses.count) 门" : "查看作业与课程",
+            showsChevron: true
+        )
+    }
+}
+
 struct AboutView: View {
     var body: some View {
         ScrollView {
@@ -869,7 +888,7 @@ struct AboutView: View {
                     Text("西安交通大学校园助手")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
-                    Text("v0.3.8")
+                    Text("v\(AppMetadata.shortVersion)")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.campusBlue)
                         .padding(.horizontal, 10)

@@ -2,6 +2,13 @@ import SwiftUI
 import UIKit
 import WebKit
 
+private enum LoginStep {
+    case credentials
+    case mfa(CasMFAContext)
+    case captcha(Data?)
+    case accountChoice([CasAccountChoice])
+}
+
 /// Single, clean, long-term XJTU Unified Authentication sheet.
 /// Keeps credentials in the on-device Keychain (when toggled on) for seamless auto-relogin.
 struct CampusLoginSheet: View {
@@ -10,24 +17,30 @@ struct CampusLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var authClient: CasAuthClient?
-    @State private var username: String = CampusCredentialVault.load()?.username ?? ""
+    @State private var username: String
     @State private var password: String = ""
-    @State private var keepSignedIn: Bool = CampusCredentialVault.load()?.autoReloginEnabled ?? true
-    @State private var selectedAccountType: String = CampusCredentialVault.load()?.accountType ?? "undergraduate"
+    @State private var keepSignedIn: Bool
+    @State private var selectedAccountType: String
 
+    @State private var step: LoginStep = .credentials
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
-    @State private var mfaContext: CasMFAContext?
     @State private var smsCode: String = ""
     @State private var smsCooldown: Int = 0
     @State private var smsStatusNote: String?
+    @State private var cooldownTask: Task<Void, Never>?
 
-    @State private var accountChoices: [CasAccountChoice] = []
-
-    @State private var needsCaptcha = false
     @State private var captchaText: String = ""
-    @State private var captchaImageData: Data?
+
+    init(target: LoginTarget, onComplete: @escaping ([HTTPCookie]) -> Void) {
+        self.target = target
+        self.onComplete = onComplete
+        let saved = CampusCredentialVault.load()
+        _username = State(initialValue: saved?.username ?? "")
+        _keepSignedIn = State(initialValue: saved?.autoReloginEnabled ?? true)
+        _selectedAccountType = State(initialValue: saved?.accountType ?? "undergraduate")
+    }
 
     var body: some View {
         NavigationStack {
@@ -35,13 +48,14 @@ struct CampusLoginSheet: View {
                 VStack(alignment: .leading, spacing: 20) {
                     headerBanner
 
-                    if !accountChoices.isEmpty {
-                        accountChoiceSection
-                    } else if mfaContext != nil {
-                        mfaVerifySection
-                    } else if needsCaptcha {
-                        captchaSection
-                    } else {
+                    switch step {
+                    case .accountChoice(let choices):
+                        accountChoiceSection(choices: choices)
+                    case .mfa(let ctx):
+                        mfaVerifySection(ctx: ctx)
+                    case .captcha(let imageData):
+                        captchaSection(imageData: imageData)
+                    case .credentials:
                         credentialsSection
                     }
 
@@ -51,6 +65,7 @@ struct CampusLoginSheet: View {
                 }
                 .padding(20)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Color.campusCanvas.ignoresSafeArea())
             .navigationTitle("登录")
             .navigationBarTitleDisplayMode(.inline)
@@ -58,6 +73,9 @@ struct CampusLoginSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
                 }
+            }
+            .onDisappear {
+                stopCooldown()
             }
         }
     }
@@ -149,7 +167,7 @@ struct CampusLoginSheet: View {
         .campusCard()
     }
 
-    private var mfaVerifySection: some View {
+    private func mfaVerifySection(ctx: CasMFAContext) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.shield.fill")
@@ -159,7 +177,7 @@ struct CampusLoginSheet: View {
                     Text("安全验证")
                         .font(.headline)
                         .foregroundStyle(Color.campusInk)
-                    Text(mfaContext?.maskedPhone.map { "验证码将发送至 \($0)" } ?? "请完成手机短信验证，完成后将信任本机。")
+                    Text(ctx.maskedPhone.map { "验证码将发送至 \($0)" } ?? "请完成手机短信验证，完成后将信任本机。")
                         .font(.caption)
                         .foregroundStyle(Color.campusMuted)
                 }
@@ -172,7 +190,7 @@ struct CampusLoginSheet: View {
                     .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
 
                 Button {
-                    Task { await sendSms() }
+                    Task { await sendSms(ctx: ctx) }
                 } label: {
                     Text(smsCooldown > 0 ? "\(smsCooldown)s" : "发送验证码")
                         .font(.caption.weight(.semibold))
@@ -191,7 +209,7 @@ struct CampusLoginSheet: View {
             }
 
             Button {
-                Task { await verifySms() }
+                Task { await verifySms(ctx: ctx) }
             } label: {
                 HStack(spacing: 8) {
                     if isSubmitting {
@@ -208,10 +226,7 @@ struct CampusLoginSheet: View {
             .disabled(smsCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
 
             Button("返回账号密码") {
-                mfaContext = nil
-                smsCode = ""
-                smsStatusNote = nil
-                errorMessage = nil
+                resetToCredentials()
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(Color.campusMuted)
@@ -221,7 +236,7 @@ struct CampusLoginSheet: View {
         .campusCard()
     }
 
-    private var captchaSection: some View {
+    private func captchaSection(imageData: Data?) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("图形验证码")
                 .font(.headline)
@@ -234,7 +249,7 @@ struct CampusLoginSheet: View {
                 Button {
                     Task { await reloadCaptcha() }
                 } label: {
-                    if let data = captchaImageData, let uiImg = UIImage(data: data) {
+                    if let data = imageData, let uiImg = UIImage(data: data) {
                         Image(uiImage: uiImg)
                             .resizable()
                             .scaledToFit()
@@ -284,10 +299,7 @@ struct CampusLoginSheet: View {
             .disabled(captchaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
 
             Button("返回账号密码") {
-                needsCaptcha = false
-                captchaText = ""
-                captchaImageData = nil
-                errorMessage = nil
+                resetToCredentials()
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(Color.campusMuted)
@@ -297,7 +309,7 @@ struct CampusLoginSheet: View {
         .campusCard()
     }
 
-    private var accountChoiceSection: some View {
+    private func accountChoiceSection(choices: [CasAccountChoice]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("选择登录身份")
                 .font(.headline)
@@ -306,7 +318,7 @@ struct CampusLoginSheet: View {
                 .font(.caption)
                 .foregroundStyle(Color.campusMuted)
 
-            ForEach(accountChoices) { choice in
+            ForEach(choices) { choice in
                 Button {
                     Task { await selectAccount(choice) }
                 } label: {
@@ -328,6 +340,13 @@ struct CampusLoginSheet: View {
                 }
                 .disabled(isSubmitting)
             }
+
+            Button("返回账号密码") {
+                resetToCredentials()
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Color.campusMuted)
+            .frame(maxWidth: .infinity)
         }
         .padding(18)
         .campusCard()
@@ -335,10 +354,19 @@ struct CampusLoginSheet: View {
 
     // MARK: - Actions
 
+    private func resetToCredentials() {
+        stopCooldown()
+        step = .credentials
+        smsCode = ""
+        smsStatusNote = nil
+        captchaText = ""
+        errorMessage = nil
+    }
+
     private func performLogin() async {
         isSubmitting = true
         errorMessage = nil
-        needsCaptcha = false
+        step = .credentials
         defer { isSubmitting = false }
 
         let client = CasAuthClient()
@@ -352,12 +380,13 @@ struct CampusLoginSheet: View {
         await handleStepResult(result)
     }
 
-    private func sendSms() async {
-        guard var ctx = mfaContext, let client = authClient else { return }
+    private func sendSms(ctx initialCtx: CasMFAContext) async {
+        guard let client = authClient else { return }
+        var ctx = initialCtx
         errorMessage = nil
         do {
             let phone = try await client.sendSmsCode(context: &ctx)
-            mfaContext = ctx
+            step = .mfa(ctx)
             smsStatusNote = "验证码已发送至 \(phone)"
             startCooldown()
         } catch {
@@ -365,20 +394,24 @@ struct CampusLoginSheet: View {
         }
     }
 
-    private func verifySms() async {
-        guard var ctx = mfaContext, let client = authClient else { return }
+    private func verifySms(ctx initialCtx: CasMFAContext) async {
+        guard let client = authClient else { return }
+        var ctx = initialCtx
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
 
         let result = await client.submitSmsCode(smsCode, context: &ctx, trustAgent: true)
-        mfaContext = ctx
+        if case .mfa = step {
+            step = .mfa(ctx)
+        }
         await handleStepResult(result)
     }
 
     private func reloadCaptcha() async {
         guard let client = authClient else { return }
-        captchaImageData = await client.fetchCaptchaImage()
+        let data = await client.fetchCaptchaImage()
+        step = .captcha(data)
     }
 
     private func submitCaptcha() async {
@@ -405,18 +438,26 @@ struct CampusLoginSheet: View {
     private func handleStepResult(_ result: CasAuthStepResult) async {
         switch result {
         case .success(let cookies):
+            stopCooldown()
             let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
             if keepSignedIn, !cleanUser.isEmpty, !password.isEmpty {
                 let fp = CampusCredentialVault.stableFpVisitorId(for: cleanUser)
                 let existing = CampusCredentialVault.load()
+                let rsaKey = authClient?.latestRsaPublicKey ?? existing?.cachedRsaPublicKey
+                let rsaSavedAt: Date? = {
+                    if let key = authClient?.latestRsaPublicKey, !key.isEmpty {
+                        return key == existing?.cachedRsaPublicKey ? (existing?.rsaKeySavedAt ?? Date()) : Date()
+                    }
+                    return existing?.rsaKeySavedAt
+                }()
                 let saved = SavedCampusAccount(
                     username: cleanUser,
                     password: password,
                     accountType: selectedAccountType,
                     autoReloginEnabled: true,
                     fpVisitorId: fp,
-                    cachedRsaPublicKey: existing?.cachedRsaPublicKey,
-                    rsaKeySavedAt: existing?.rsaKeySavedAt,
+                    cachedRsaPublicKey: rsaKey,
+                    rsaKeySavedAt: rsaSavedAt,
                     passwordInvalidated: false
                 )
                 CampusCredentialVault.save(saved)
@@ -426,25 +467,22 @@ struct CampusLoginSheet: View {
             onComplete(cookies)
 
         case .requireMFA(let ctx):
-            needsCaptcha = false
-            mfaContext = ctx
             smsCode = ""
-            if ctx.flow == .mfaDetect {
-                await sendSms()
-            } else {
-                smsStatusNote = ctx.maskedPhone.map { "验证码已发送至 \($0)，若未收到可点击发送重试" }
-            }
+            smsStatusNote = nil
+            step = .mfa(ctx)
+            await sendSms(ctx: ctx)
 
         case .requireAccountChoice(let choices):
-            needsCaptcha = false
-            accountChoices = choices
+            stopCooldown()
+            step = .accountChoice(choices)
 
         case .requireCaptcha(let imageData):
-            needsCaptcha = true
+            stopCooldown()
             captchaText = ""
             if let imageData {
-                captchaImageData = imageData
+                step = .captcha(imageData)
             } else {
+                step = .captcha(nil)
                 await reloadCaptcha()
             }
 
@@ -454,13 +492,21 @@ struct CampusLoginSheet: View {
     }
 
     private func startCooldown() {
+        cooldownTask?.cancel()
         smsCooldown = 60
-        Task {
-            while smsCooldown > 0 {
+        cooldownTask = Task {
+            while smsCooldown > 0, !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { break }
                 if smsCooldown > 0 { smsCooldown -= 1 }
             }
         }
+    }
+
+    private func stopCooldown() {
+        cooldownTask?.cancel()
+        cooldownTask = nil
+        smsCooldown = 0
     }
 }
 

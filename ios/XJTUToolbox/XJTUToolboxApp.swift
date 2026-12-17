@@ -34,13 +34,25 @@ enum CampusBackgroundKeepAlive {
 
     private static func handleAppRefresh(task: BGAppRefreshTask) {
         scheduleNext()
+        let lock = NSLock()
+        var completed = false
+        let finishOnce: (Bool) -> Void = { success in
+            lock.lock()
+            let shouldComplete = !completed
+            completed = true
+            lock.unlock()
+            if shouldComplete {
+                task.setTaskCompleted(success: success)
+            }
+        }
         let work = Task { @MainActor in
             let api = sharedAPI ?? CampusAPI()
             let ok = await api.backgroundKeepAlive()
-            task.setTaskCompleted(success: ok)
+            finishOnce(ok)
         }
         task.expirationHandler = {
             work.cancel()
+            finishOnce(false)
         }
     }
 }

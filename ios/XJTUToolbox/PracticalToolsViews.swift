@@ -23,7 +23,7 @@ struct ExamScheduleView: View {
                     )
                     Spacer()
                     Button {
-                        Task { await store.refresh(force: true) }
+                        Task { await store.refreshFromUserAction() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -61,11 +61,17 @@ struct ExamScheduleView: View {
     }
 
     private var defaultExamHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hasUndated = store.exams.contains { ExamCountdown.examDate(for: $0) == nil }
+        let titleText: String = {
+            if store.exams.isEmpty { return "暂无待考科目" }
+            if hasUndated { return "部分考试时间待公布" }
+            return "本学期考试已全部结束"
+        }()
+        return VStack(alignment: .leading, spacing: 10) {
             Label("期末与课程考试", systemImage: "calendar.badge.clock")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color.white.opacity(0.88))
-            Text(store.exams.isEmpty ? "暂无待考科目" : "本学期考试已全部结束")
+            Text(titleText)
                 .font(.title2.bold())
                 .foregroundStyle(Color.white)
             Text("祝你考试顺利，从容发挥。")
@@ -268,6 +274,7 @@ struct EmptyClassroomView: View {
         case .cdn:
             await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: force)
         case .direct:
+            guard store.isAuthenticated else { return }
             await roomStore.loadDirectRooms(using: store.api)
         }
     }
@@ -461,10 +468,20 @@ struct EmptyClassroomView: View {
                 HStack {
                     Stepper("起始：第 \(roomStore.directStartSection) 节", value: $roomStore.directStartSection, in: 1...11)
                         .font(.caption.weight(.medium))
+                        .onChange(of: roomStore.directStartSection) { _, newStart in
+                            if roomStore.directEndSection < newStart {
+                                roomStore.directEndSection = newStart
+                            }
+                        }
                 }
                 HStack {
                     Stepper("结束：第 \(roomStore.directEndSection) 节", value: $roomStore.directEndSection, in: 1...11)
                         .font(.caption.weight(.medium))
+                        .onChange(of: roomStore.directEndSection) { _, newEnd in
+                            if roomStore.directStartSection > newEnd {
+                                roomStore.directStartSection = newEnd
+                            }
+                        }
                 }
                 Button {
                     Task { await roomStore.loadDirectRooms(using: store.api) }
@@ -501,6 +518,8 @@ struct EmptyClassroomView: View {
             }
             if let err = roomStore.errorMessage {
                 InlineMessage(text: err, icon: "exclamationmark.triangle.fill")
+            } else if !roomStore.isLoading && roomStore.directRooms.isEmpty {
+                EmptyState(icon: "building.2", title: "当前时段暂无空闲教室", detail: "可尝试调整校区、教学楼、日期或节次后重新查询。")
             }
             ForEach(roomStore.directRooms) { row in
                 HStack {
@@ -548,7 +567,7 @@ private struct CdnRoomCard: View {
                         .padding(.vertical, 4)
                         .background(Color.campusBlue.opacity(0.09), in: Capsule())
                 }
-                Text("全天余 \(room.freeSectionCount)/11 节")
+                Text("全天余 \(room.freeSectionCount)/\(max(1, room.status.count)) 节")
                     .font(.caption2)
                     .foregroundStyle(Color.campusMuted)
             }
@@ -814,6 +833,7 @@ struct LmsCourseDetailView: View {
     @State private var isLoading = true
     @State private var errorText: String?
     @State private var selectedActivity: LmsActivityItem?
+    @State private var didApplyInitialHighlight = false
 
     var body: some View {
         ScrollView {
@@ -917,12 +937,15 @@ struct LmsCourseDetailView: View {
         defer { isLoading = false }
         do {
             let acts = try await lms.api.fetchCourseActivities(courseId: courseId)
-            let buls = try await lms.api.fetchCourseBulletins(courseId: courseId)
             activities = acts
-            bulletins = buls
-            if let highlight = initialHighlightActivityId,
+            if let buls = try? await lms.api.fetchCourseBulletins(courseId: courseId) {
+                bulletins = buls
+            }
+            if !didApplyInitialHighlight,
+               let highlight = initialHighlightActivityId,
                selectedActivity == nil,
                let target = acts.first(where: { $0.id == highlight }) {
+                didApplyInitialHighlight = true
                 selectedActivity = target
             }
         } catch {
@@ -1453,33 +1476,170 @@ private struct IdentifiableURL: Identifiable {
 private struct SharedSessionWebSheet: View {
     let url: URL
     @Environment(\.dismiss) private var dismiss
+    @State private var isPageLoading = true
+    @State private var pageError: String?
+    @State private var canGoBack = false
+    @State private var canGoForward = false
+    @State private var navCommand = SharedWebNavCommand.none
+    @State private var navTrigger = 0
 
     var body: some View {
         NavigationStack {
-            SimpleSharedWebView(url: url)
+            VStack(spacing: 0) {
+                if isPageLoading {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(Color.campusBlue)
+                }
+                if let pageError {
+                    InlineMessage(text: pageError, icon: "exclamationmark.triangle.fill")
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+                SimpleSharedWebView(
+                    url: url,
+                    navCommand: navCommand,
+                    navTrigger: navTrigger,
+                    onLoadingChanged: { isPageLoading = $0 },
+                    onNavigationStateChanged: { back, fwd in
+                        canGoBack = back
+                        canGoForward = fwd
+                    },
+                    onError: { pageError = $0 }
+                )
                 .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(url.host ?? "校园网页")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("关闭") { dismiss() }
+            }
+            .navigationTitle(url.host ?? "校园网页")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button {
+                        navCommand = .goBack
+                        navTrigger += 1
+                    } label: {
+                        Image(systemName: "chevron.backward")
+                    }
+                    .disabled(!canGoBack)
+
+                    Button {
+                        navCommand = .goForward
+                        navTrigger += 1
+                    } label: {
+                        Image(systemName: "chevron.forward")
+                    }
+                    .disabled(!canGoForward)
+
+                    Button {
+                        pageError = nil
+                        navCommand = .reload
+                        navTrigger += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
         }
     }
 }
 
+private enum SharedWebNavCommand {
+    case none
+    case goBack
+    case goForward
+    case reload
+}
+
 private struct SimpleSharedWebView: UIViewRepresentable {
     let url: URL
+    let navCommand: SharedWebNavCommand
+    let navTrigger: Int
+    let onLoadingChanged: (Bool) -> Void
+    let onNavigationStateChanged: (Bool, Bool) -> Void
+    let onError: (String?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         let wv = WKWebView(frame: .zero, configuration: config)
+        // Match CAS-bound User-Agent so opening links never invalidates the user's shared TGC session.
+        wv.customUserAgent = CampusHTTPConstants.userAgent
         wv.allowsBackForwardNavigationGestures = true
-        wv.load(URLRequest(url: url))
+        wv.navigationDelegate = context.coordinator
+        context.coordinator.loadWithPersistedCookies(url: url, on: wv)
         return wv
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.parent = self
+        guard context.coordinator.lastHandledTrigger != navTrigger else { return }
+        context.coordinator.lastHandledTrigger = navTrigger
+        switch navCommand {
+        case .none:
+            break
+        case .goBack:
+            if uiView.canGoBack { uiView.goBack() }
+        case .goForward:
+            if uiView.canGoForward { uiView.goForward() }
+        case .reload:
+            uiView.reload()
+        }
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var parent: SimpleSharedWebView
+        var lastHandledTrigger = 0
+
+        init(parent: SimpleSharedWebView) {
+            self.parent = parent
+        }
+
+        func loadWithPersistedCookies(url: URL, on webView: WKWebView) {
+            let saved = SessionCookieVault.load()
+            let store = webView.configuration.websiteDataStore.httpCookieStore
+            guard !saved.isEmpty else {
+                webView.load(URLRequest(url: url))
+                return
+            }
+            let group = DispatchGroup()
+            for cookie in saved {
+                group.enter()
+                store.setCookie(cookie) { group.leave() }
+            }
+            group.notify(queue: .main) {
+                webView.load(URLRequest(url: url))
+            }
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            parent.onLoadingChanged(true)
+            parent.onError(nil)
+            parent.onNavigationStateChanged(webView.canGoBack, webView.canGoForward)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            parent.onLoadingChanged(false)
+            parent.onNavigationStateChanged(webView.canGoBack, webView.canGoForward)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code == NSURLErrorCancelled { return }
+            parent.onLoadingChanged(false)
+            parent.onNavigationStateChanged(webView.canGoBack, webView.canGoForward)
+            parent.onError("页面加载失败：\(error.localizedDescription)")
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code == NSURLErrorCancelled { return }
+            parent.onLoadingChanged(false)
+            parent.onNavigationStateChanged(webView.canGoBack, webView.canGoForward)
+            parent.onError("页面加载中断：\(error.localizedDescription)")
+        }
+    }
 }

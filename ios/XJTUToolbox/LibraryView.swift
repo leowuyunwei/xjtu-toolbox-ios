@@ -1517,14 +1517,17 @@ private struct LibraryQRScannerSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                QRScannerRepresentable { raw in
-                    if let parsed = LibrarySeatQr.parse(raw) {
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        onDetected(parsed)
-                    } else {
-                        errorHint = "识别到的二维码不是交大图书馆座位码。"
+                QRScannerRepresentable(
+                    shouldAccept: { raw in
+                        if let parsed = LibrarySeatQr.parse(raw) {
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                            onDetected(parsed)
+                            return true
+                        }
+                        errorHint = "识别到的二维码不是交大图书馆座位码，请对准桌面座位码重试。"
+                        return false
                     }
-                }
+                )
                 .frame(maxWidth: .infinity)
                 .frame(height: 300)
                 .clipShape(RoundedRectangle(cornerRadius: 20))
@@ -1585,23 +1588,25 @@ private struct LibraryQRScannerSheet: View {
 }
 
 private struct QRScannerRepresentable: UIViewControllerRepresentable {
-    let onCode: (String) -> Void
+    let shouldAccept: (String) -> Bool
 
     func makeUIViewController(context: Context) -> ScannerViewController {
         let vc = ScannerViewController()
-        vc.onCode = onCode
+        vc.shouldAccept = shouldAccept
         return vc
     }
 
     func updateUIViewController(_ uiViewController: ScannerViewController, context: Context) {
-        uiViewController.onCode = onCode
+        uiViewController.shouldAccept = shouldAccept
     }
 
     final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
-        var onCode: ((String) -> Void)?
+        var shouldAccept: ((String) -> Bool)?
         private let session = AVCaptureSession()
+        private let sessionQueue = DispatchQueue(label: "cn.xjtu.toolbox.qr.session")
         private var previewLayer: AVCaptureVideoPreviewLayer?
         private var didEmit = false
+        private var lastInvalidRejectAt: Date = .distantPast
         private let messageLabel = UILabel()
 
         override func viewDidLoad() {
@@ -1628,8 +1633,10 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
-            if session.isRunning {
-                session.stopRunning()
+            sessionQueue.async { [session] in
+                if session.isRunning {
+                    session.stopRunning()
+                }
             }
         }
 
@@ -1671,7 +1678,7 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
             previewLayer = preview
             messageLabel.isHidden = true
 
-            DispatchQueue.global(qos: .userInitiated).async { [session] in
+            sessionQueue.async { [session] in
                 session.startRunning()
             }
         }
@@ -1685,9 +1692,19 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
                   let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
                   let value = obj.stringValue,
                   !value.isEmpty else { return }
-            didEmit = true
-            session.stopRunning()
-            onCode?(value)
+            if shouldAccept?(value) == true {
+                didEmit = true
+                sessionQueue.async { [session] in
+                    if session.isRunning {
+                        session.stopRunning()
+                    }
+                }
+            } else {
+                let now = Date()
+                guard now.timeIntervalSince(lastInvalidRejectAt) >= 1.5 else { return }
+                lastInvalidRejectAt = now
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            }
         }
     }
 }

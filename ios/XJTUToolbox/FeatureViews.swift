@@ -114,7 +114,7 @@ struct GradeView: View {
                     )
                     Spacer()
                     Button {
-                        Task { await store.refresh(force: true) }
+                        Task { await store.refreshFromUserAction() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -249,16 +249,21 @@ private struct GradeItemCard: View {
                             .foregroundStyle(Color.campusMuted)
                     }
                     Spacer(minLength: 8)
-                    Text(String(format: "%.2f", grade.points))
+                    Text(grade.countsTowardGPA ? String(format: "%.2f", grade.points) : "不计绩点")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.campusBlue)
+                        .foregroundStyle(grade.countsTowardGPA ? Color.campusBlue : Color.campusMuted)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(Color.campusBlue.opacity(0.08), in: Capsule())
+                        .background((grade.countsTowardGPA ? Color.campusBlue : Color.campusMuted).opacity(0.09), in: Capsule())
                     Text(grade.score)
                         .font(.title3.bold().monospacedDigit())
                         .foregroundStyle(grade.passed ? Color.campusInk : Color.campusOrange)
                         .frame(minWidth: 40, alignment: .trailing)
+                    if grade.hasDetailBreakdown {
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.campusMuted.opacity(0.75))
+                    }
                 }
 
                 if isExpanded && grade.hasDetailBreakdown {
