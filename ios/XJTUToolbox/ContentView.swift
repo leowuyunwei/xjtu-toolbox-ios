@@ -201,6 +201,9 @@ struct HomeView: View {
                 onDelete: nil
             )
         }
+        .sheet(isPresented: $showExtrasSheet) {
+            ScheduleExtrasSheet(changes: store.scheduleChanges, unscheduled: store.unscheduledCourses)
+        }
         .refreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -464,6 +467,7 @@ struct ScheduleView: View {
     @State private var weekday = ExamCountdown.campusCalendar.component(.weekday, from: .now).mapToMondayFirst
     @State private var selectedWeek: Int?
     @State private var showCreateEventSheet = false
+    @State private var showExtrasSheet = false
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
     private var effectiveWeek: Int {
@@ -535,6 +539,31 @@ struct ScheduleView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                }
+
+                if !store.scheduleChanges.isEmpty || !store.unscheduledCourses.isEmpty {
+                    Button {
+                        showExtrasSheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.triangle.swap")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.campusBlue)
+                            Text([
+                                store.scheduleChanges.isEmpty ? nil : "已合并 \(store.scheduleChanges.count) 条调停补课",
+                                store.unscheduledCourses.isEmpty ? nil : "未排固定时间课程 \(store.unscheduledCourses.count) 门"
+                            ].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.campusInk)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                        .padding(12)
+                        .background(Color.campusBlue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 HStack {
@@ -611,6 +640,9 @@ struct ScheduleView: View {
                 onDelete: nil
             )
         }
+        .sheet(isPresented: $showExtrasSheet) {
+            ScheduleExtrasSheet(changes: store.scheduleChanges, unscheduled: store.unscheduledCourses)
+        }
     }
 }
 
@@ -667,8 +699,10 @@ struct ToolsView: View {
                     HomeServiceLink(title: "成绩与 GPA", subtitle: "成绩单与绩点均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
                     HomeServiceLink(title: "我的课表", subtitle: "全学期周次浏览", icon: "calendar", color: Color.campusBlue, destination: ScheduleView())
                     HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
+                    HomeServiceLink(title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, destination: CampusBusView(busStore: store.bus))
+                    HomeServiceLink(title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, destination: CampusYellowPageView(store: store.yellowPage))
                     HomeServiceLink(title: "WebVPN 工具", subtitle: "校外访问转换", icon: "network.badge.shield.half.filled", color: Color.campusPurple, destination: WebVPNToolView())
-                    HomeServiceLink(title: "校园卡", subtitle: "余额与消费流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
+                    HomeServiceLink(title: "校园卡", subtitle: "余额·流水·付款码", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                 }
 
                 SectionTitle(title: "心栖一隅 · 情绪舒缓", subtitle: "照顾好学习之外的心情与休息")

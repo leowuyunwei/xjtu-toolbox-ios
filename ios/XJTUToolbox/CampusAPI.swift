@@ -497,7 +497,13 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         try await termMeta(term: term, now: now).currentWeek
     }
 
-    func schedule(term: String) async throws -> [Course] {
+    struct JwxtScheduleBundle {
+        let courses: [Course]
+        let changes: [ScheduleChangeEvent]
+        let unscheduled: [UnscheduledCourse]
+    }
+
+    func scheduleWithChanges(term: String) async throws -> JwxtScheduleBundle {
         try await enterSubApp("wdkb")
         let rows: [[String: Any]]
         do {
@@ -508,16 +514,18 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
             try await enterSubApp("wdkb", force: true)
             rows = try await fetchScheduleRows(term: term)
         }
+
+        var baseCourses: [Course] = []
         var seenIds = Set<String>()
-        return rows.compactMap { row in
+        for row in rows {
             guard let name = stringValue(row["KCM"])?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-                  let day = intValue(row["SKXQ"]), (1...7).contains(day) else { return nil }
+                  let day = intValue(row["SKXQ"]), (1...7).contains(day) else { continue }
             let start = max(1, intValue(row["KSJC"]) ?? 1)
             let end = max(start, intValue(row["JSJC"]) ?? start)
             let courseType = stringValue(row["KCXZMC"])?.nonEmpty
                 ?? stringValue(row["KCXZDM_DISPLAY"])?.nonEmpty
                 ?? stringValue(row["KCFLMC"]) ?? ""
-            let course = Course(
+            let c = Course(
                 name: name,
                 teacher: stringValue(row["SKJS"]) ?? "",
                 room: stringValue(row["JASMC"]) ?? "",
@@ -528,13 +536,24 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
                 weeksText: stringValue(row["ZCMC"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
                     ?? Self.weeksLabel(fromBitString: stringValue(row["SKZC"])),
                 termCode: term,
+                jxbid: stringValue(row["JXBID"]) ?? "",
                 courseCode: stringValue(row["KCH"]) ?? "",
                 courseType: courseType
             )
-            if seenIds.contains(course.id) { return nil }
-            seenIds.insert(course.id)
-            return course
+            if !seenIds.contains(c.id) {
+                seenIds.insert(c.id)
+                baseCourses.append(c)
+            }
         }
+
+        let rawChanges = (try? await fetchRawScheduleChanges(term: term)) ?? []
+        let unscheduled = (try? await fetchUnscheduledCourses(term: term)) ?? []
+        let (mergedCourses, events) = Self.applyScheduleChanges(courses: baseCourses, rawChanges: rawChanges, term: term)
+        return JwxtScheduleBundle(courses: mergedCourses, changes: events, unscheduled: unscheduled)
+    }
+
+    func schedule(term: String) async throws -> [Course] {
+        try await scheduleWithChanges(term: term).courses
     }
 
     private func fetchScheduleRows(term: String) async throws -> [[String: Any]] {
@@ -546,6 +565,286 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         ))
         let root = try object(data, label: "课表")
         return nestedObjects(root, keys: ["datas", "xskcb", "rows"])
+    }
+
+    private func fetchRawScheduleChanges(term: String) async throws -> [RawScheduleChange] {
+        let url = jwxtURL("/jwapp/sys/wdkb/modules/xskcb/xsdkkc.do")
+        let data = try await send(formRequest(
+            url,
+            fields: ["XNXQDM": term],
+            referer: "https://jwxt.xjtu.edu.cn/jwapp/sys/wdkb/*default/index.do"
+        ))
+        let root = try object(data, label: "调停课")
+        let rows = nestedObjects(root, keys: ["datas", "xsdkkc", "rows"])
+        return rows.compactMap { row in
+            let rawType = (stringValue(row["TKLXDM"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedType = rawType.drop(while: { $0 == "0" })
+            let kind: ScheduleChangeKind
+            switch normalizedType {
+            case "1": kind = .moved
+            case "2": kind = .cancelled
+            case "3": kind = .added
+            default: return nil
+            }
+            return RawScheduleChange(
+                kind: kind,
+                jxbid: stringValue(row["JXBID"]) ?? "",
+                courseName: stringValue(row["KCM"]) ?? "",
+                courseCode: stringValue(row["KCH"]) ?? "",
+                weeks: stringValue(row["SKZC"]) ?? "",
+                day: intValue(row["SKXQ"]) ?? 0,
+                start: intValue(row["KSJC"]) ?? 0,
+                end: intValue(row["JSJC"]) ?? 0,
+                location: stringValue(row["JASMC"]) ?? "",
+                teacher: Self.cleanChangeTeacherNames(stringValue(row["YSKJS"]) ?? ""),
+                toWeeks: stringValue(row["XSKZC"]) ?? "",
+                toDay: intValue(row["XSKXQ"]) ?? 0,
+                toStart: intValue(row["XKSJC"]) ?? 0,
+                toEnd: intValue(row["XJSJC"]) ?? 0,
+                toLocation: stringValue(row["XJASMC"]) ?? "",
+                toTeacher: Self.cleanChangeTeacherNames(stringValue(row["XSKJS"]) ?? ""),
+                appliedAt: stringValue(row["SQSJ"]) ?? ""
+            )
+        }
+    }
+
+    private func fetchUnscheduledCourses(term: String) async throws -> [UnscheduledCourse] {
+        let url = jwxtURL("/jwapp/sys/wdkb/modules/xskcb/xswpkc.do")
+        let data = try await send(formRequest(
+            url,
+            fields: ["XNXQDM": term],
+            referer: "https://jwxt.xjtu.edu.cn/jwapp/sys/wdkb/*default/index.do"
+        ))
+        let root = try object(data, label: "未排课")
+        let rows = nestedObjects(root, keys: ["datas", "xswpkc", "rows"])
+        return rows.compactMap { row in
+            guard let name = stringValue(row["KCM"])?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+                return nil
+            }
+            return UnscheduledCourse(
+                courseName: name,
+                courseCode: stringValue(row["KCH"]) ?? "",
+                teacher: stringValue(row["SKJS"]) ?? "",
+                weeksText: stringValue(row["ZCMC"])?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                    ?? Self.weeksLabel(fromBitString: stringValue(row["SKZC"])),
+                credits: stringValue(row["XF"]) ?? ""
+            )
+        }
+    }
+
+    private struct RawScheduleChange {
+        let kind: ScheduleChangeKind
+        let jxbid: String
+        let courseName: String
+        let courseCode: String
+        let weeks: String
+        let day: Int
+        let start: Int
+        let end: Int
+        let location: String
+        let teacher: String
+        let toWeeks: String
+        let toDay: Int
+        let toStart: Int
+        let toEnd: Int
+        let toLocation: String
+        let toTeacher: String
+        let appliedAt: String
+    }
+
+    private static func cleanChangeTeacherNames(_ raw: String) -> String {
+        raw.split(separator: ",")
+            .map { $0.split(separator: "/", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+            .filter { !$0.isEmpty }
+            .joined(separator: ",")
+    }
+
+    private static func applyScheduleChanges(
+        courses: [Course],
+        rawChanges: [RawScheduleChange],
+        term: String
+    ) -> (courses: [Course], events: [ScheduleChangeEvent]) {
+        guard !rawChanges.isEmpty else { return (courses, []) }
+        var result = courses
+        var events: [ScheduleChangeEvent] = []
+
+        for c in rawChanges.sorted(by: { $0.appliedAt < $1.appliedAt }) {
+            var origin: Course?
+            if c.kind != .added {
+                let hitIndices = result.indices.filter { idx in
+                    let item = result[idx]
+                    return !c.jxbid.isEmpty && item.jxbid == c.jxbid && courseCoversChange(item, change: c)
+                }
+                if let firstIdx = hitIndices.first {
+                    origin = result[firstIdx]
+                }
+                for idx in hitIndices.reversed() {
+                    let hit = result.remove(at: idx)
+                    result.append(contentsOf: carveCourse(hit, change: c))
+                }
+            }
+
+            if c.kind != .cancelled,
+               (1...7).contains(c.toDay),
+               c.toStart > 0,
+               c.toEnd >= c.toStart,
+               c.toWeeks.contains("1") {
+                let base = origin ?? result.first(where: { !c.jxbid.isEmpty && $0.jxbid == c.jxbid })
+                let teacher = (base != nil && c.toTeacher == c.teacher) ? (base?.teacher ?? "") : c.toTeacher
+                let resolvedTeacher = teacher.isEmpty ? (base?.teacher ?? "") : teacher
+                let resolvedRoom = c.toLocation.isEmpty ? (c.location.isEmpty ? (base?.room ?? "") : c.location) : c.toLocation
+                let resolvedName = c.courseName.isEmpty ? (base?.name ?? "") : c.courseName
+                result.append(Course(
+                    name: resolvedName,
+                    teacher: resolvedTeacher,
+                    room: resolvedRoom,
+                    start: c.toStart,
+                    end: c.toEnd,
+                    weekday: c.toDay,
+                    weekBits: c.toWeeks,
+                    weeksText: Self.weeksLabel(fromBitString: c.toWeeks),
+                    termCode: term,
+                    jxbid: c.jxbid,
+                    courseCode: c.courseCode.isEmpty ? (base?.courseCode ?? "") : c.courseCode,
+                    courseType: base?.courseType ?? ""
+                ))
+            }
+
+            events.append(ScheduleChangeEvent(
+                kind: c.kind,
+                courseName: c.courseName,
+                courseCode: c.courseCode,
+                fromDay: c.day,
+                fromStart: c.start,
+                fromEnd: c.end,
+                fromLocation: c.location,
+                toDay: c.toDay,
+                toStart: c.toStart,
+                toEnd: c.toEnd,
+                toLocation: c.toLocation,
+                appliedAt: c.appliedAt
+            ))
+        }
+
+        return (mergeSameSlotCourses(result), events)
+    }
+
+    private static func courseCoversChange(_ course: Course, change: RawScheduleChange) -> Bool {
+        guard course.weekday == change.day,
+              course.start <= change.start,
+              course.end >= change.end else { return false }
+        let cChars = Array(course.weekBits)
+        let chChars = Array(change.weeks)
+        let n = min(cChars.count, chChars.count)
+        for i in 0..<n where cChars[i] == "1" && chChars[i] == "1" {
+            return true
+        }
+        return false
+    }
+
+    private static func carveCourse(_ course: Course, change: RawScheduleChange) -> [Course] {
+        let a = Array(course.weekBits)
+        let b = Array(change.weeks)
+        let len = max(a.count, b.count)
+        var keptChars: [Character] = []
+        var removedChars: [Character] = []
+        keptChars.reserveCapacity(len)
+        removedChars.reserveCapacity(len)
+        for i in 0..<len {
+            let own = i < a.count ? a[i] == "1" : false
+            let gone = i < b.count ? b[i] == "1" : false
+            keptChars.append((own && !gone) ? "1" : "0")
+            removedChars.append((own && gone) ? "1" : "0")
+        }
+        let kept = String(keptChars)
+        let removed = String(removedChars)
+        var pieces: [Course] = []
+        if kept.contains("1") {
+            pieces.append(Course(
+                name: course.name,
+                teacher: course.teacher,
+                room: course.room,
+                start: course.start,
+                end: course.end,
+                weekday: course.weekday,
+                weekBits: kept,
+                weeksText: Self.weeksLabel(fromBitString: kept),
+                termCode: course.termCode,
+                jxbid: course.jxbid,
+                courseCode: course.courseCode,
+                courseType: course.courseType
+            ))
+        }
+        if course.start < change.start {
+            pieces.append(Course(
+                name: course.name,
+                teacher: course.teacher,
+                room: course.room,
+                start: course.start,
+                end: change.start - 1,
+                weekday: course.weekday,
+                weekBits: removed,
+                weeksText: Self.weeksLabel(fromBitString: removed),
+                termCode: course.termCode,
+                jxbid: course.jxbid,
+                courseCode: course.courseCode,
+                courseType: course.courseType
+            ))
+        }
+        if course.end > change.end {
+            pieces.append(Course(
+                name: course.name,
+                teacher: course.teacher,
+                room: course.room,
+                start: change.end + 1,
+                end: course.end,
+                weekday: course.weekday,
+                weekBits: removed,
+                weeksText: Self.weeksLabel(fromBitString: removed),
+                termCode: course.termCode,
+                jxbid: course.jxbid,
+                courseCode: course.courseCode,
+                courseType: course.courseType
+            ))
+        }
+        return pieces
+    }
+
+    private static func mergeSameSlotCourses(_ list: [Course]) -> [Course] {
+        var groups: [String: [Course]] = [:]
+        var order: [String] = []
+        for c in list {
+            let key = "\(c.termCode)|\(c.weekday)|\(c.start)|\(c.end)|\(c.name)|\(c.room)|\(c.teacher)|\(c.jxbid)|\(c.courseCode)"
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(c)
+        }
+        return order.compactMap { key -> Course? in
+            guard let group = groups[key], let first = group.first else { return nil }
+            if group.count == 1 { return first }
+            let maxLen = group.map(\.weekBits.count).max() ?? 0
+            let mergedBits = (0..<maxLen).map { idx -> Character in
+                let active = group.contains { item in
+                    let arr = Array(item.weekBits)
+                    return idx < arr.count && arr[idx] == "1"
+                }
+                return active ? "1" : "0"
+            }
+            let bitStr = String(mergedBits)
+            return Course(
+                name: first.name,
+                teacher: first.teacher,
+                room: first.room,
+                start: first.start,
+                end: first.end,
+                weekday: first.weekday,
+                weekBits: bitStr,
+                weeksText: Self.weeksLabel(fromBitString: bitStr),
+                termCode: first.termCode,
+                jxbid: first.jxbid,
+                courseCode: first.courseCode,
+                courseType: first.courseType
+            )
+        }
     }
 
     func exams(term: String) async throws -> [Exam] {

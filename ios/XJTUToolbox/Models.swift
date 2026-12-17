@@ -23,8 +23,57 @@ struct Course: Identifiable, Codable, Equatable {
     let weekBits: String
     let weeksText: String
     let termCode: String
+    var jxbid: String = ""
     var courseCode: String = ""
     var courseType: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case name, teacher, room, start, end, weekday, weekBits, weeksText, termCode, jxbid, courseCode, courseType
+    }
+
+    init(
+        name: String,
+        teacher: String,
+        room: String,
+        start: Int,
+        end: Int,
+        weekday: Int,
+        weekBits: String,
+        weeksText: String,
+        termCode: String,
+        jxbid: String = "",
+        courseCode: String = "",
+        courseType: String = ""
+    ) {
+        self.name = name
+        self.teacher = teacher
+        self.room = room
+        self.start = start
+        self.end = end
+        self.weekday = weekday
+        self.weekBits = weekBits
+        self.weeksText = weeksText
+        self.termCode = termCode
+        self.jxbid = jxbid
+        self.courseCode = courseCode
+        self.courseType = courseType
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        teacher = try c.decode(String.self, forKey: .teacher)
+        room = try c.decode(String.self, forKey: .room)
+        start = try c.decode(Int.self, forKey: .start)
+        end = try c.decode(Int.self, forKey: .end)
+        weekday = try c.decode(Int.self, forKey: .weekday)
+        weekBits = try c.decode(String.self, forKey: .weekBits)
+        weeksText = try c.decode(String.self, forKey: .weeksText)
+        termCode = try c.decode(String.self, forKey: .termCode)
+        jxbid = try c.decodeIfPresent(String.self, forKey: .jxbid) ?? ""
+        courseCode = try c.decodeIfPresent(String.self, forKey: .courseCode) ?? ""
+        courseType = try c.decodeIfPresent(String.self, forKey: .courseType) ?? ""
+    }
 
     var timeRangeText: String {
         XjtuBellTime.timeRangeString(startSection: start, endSection: end)
@@ -477,6 +526,45 @@ struct AgendaDayIndicators: Equatable {
     let hasCustom: Bool
 }
 
+enum ScheduleChangeKind: String, Codable, Equatable {
+    case moved
+    case cancelled
+    case added
+
+    var label: String {
+        switch self {
+        case .moved: "调课"
+        case .cancelled: "停课"
+        case .added: "补课"
+        }
+    }
+}
+
+struct ScheduleChangeEvent: Identifiable, Codable, Equatable {
+    var id: String { "\(kind.rawValue)-\(courseCode)-\(fromDay)-\(fromStart)-\(toDay)-\(toStart)-\(appliedAt)" }
+    let kind: ScheduleChangeKind
+    let courseName: String
+    let courseCode: String
+    let fromDay: Int
+    let fromStart: Int
+    let fromEnd: Int
+    let fromLocation: String
+    let toDay: Int
+    let toStart: Int
+    let toEnd: Int
+    let toLocation: String
+    let appliedAt: String
+}
+
+struct UnscheduledCourse: Identifiable, Codable, Equatable {
+    var id: String { "\(courseCode)-\(courseName)-\(teacher)" }
+    let courseName: String
+    let courseCode: String
+    let teacher: String
+    let weeksText: String
+    let credits: String
+}
+
 private struct CampusCachedSnapshot: Codable {
     let courses: [Course]
     let grades: [Grade]
@@ -486,6 +574,46 @@ private struct CampusCachedSnapshot: Codable {
     let currentWeek: Int?
     let totalWeeks: Int
     let lastUpdated: Date?
+    var scheduleChanges: [ScheduleChangeEvent] = []
+    var unscheduledCourses: [UnscheduledCourse] = []
+
+    init(
+        courses: [Course],
+        grades: [Grade],
+        exams: [Exam],
+        termCode: String?,
+        termStartDate: String?,
+        currentWeek: Int?,
+        totalWeeks: Int,
+        lastUpdated: Date?,
+        scheduleChanges: [ScheduleChangeEvent],
+        unscheduledCourses: [UnscheduledCourse]
+    ) {
+        self.courses = courses
+        self.grades = grades
+        self.exams = exams
+        self.termCode = termCode
+        self.termStartDate = termStartDate
+        self.currentWeek = currentWeek
+        self.totalWeeks = totalWeeks
+        self.lastUpdated = lastUpdated
+        self.scheduleChanges = scheduleChanges
+        self.unscheduledCourses = unscheduledCourses
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        courses = try c.decode([Course].self, forKey: .courses)
+        grades = try c.decode([Grade].self, forKey: .grades)
+        exams = try c.decode([Exam].self, forKey: .exams)
+        termCode = try c.decodeIfPresent(String.self, forKey: .termCode)
+        termStartDate = try c.decodeIfPresent(String.self, forKey: .termStartDate)
+        currentWeek = try c.decodeIfPresent(Int.self, forKey: .currentWeek)
+        totalWeeks = try c.decode(Int.self, forKey: .totalWeeks)
+        lastUpdated = try c.decodeIfPresent(Date.self, forKey: .lastUpdated)
+        scheduleChanges = try c.decodeIfPresent([ScheduleChangeEvent].self, forKey: .scheduleChanges) ?? []
+        unscheduledCourses = try c.decodeIfPresent([UnscheduledCourse].self, forKey: .unscheduledCourses) ?? []
+    }
 }
 
 @MainActor
@@ -493,6 +621,8 @@ final class CampusStore: ObservableObject {
     @Published private(set) var courses: [Course] = []
     @Published private(set) var grades: [Grade] = []
     @Published private(set) var exams: [Exam] = []
+    @Published private(set) var scheduleChanges: [ScheduleChangeEvent] = []
+    @Published private(set) var unscheduledCourses: [UnscheduledCourse] = []
     @Published private(set) var customEvents: [CustomScheduleEvent] = []
     @Published private(set) var termCode: String?
     @Published private(set) var termStartDate: String?
@@ -525,6 +655,8 @@ final class CampusStore: ObservableObject {
     let emptyRoom = EmptyRoomStore()
     let calendar = SchoolCalendarStore()
     let card = CampusCardStore()
+    let bus = CampusBusStore()
+    let yellowPage = CampusYellowPageStore()
 
     var gpa: Double {
         Self.calculateGPA(for: grades)
@@ -638,6 +770,8 @@ final class CampusStore: ObservableObject {
         courses = snap.courses
         grades = snap.grades
         exams = snap.exams
+        scheduleChanges = snap.scheduleChanges
+        unscheduledCourses = snap.unscheduledCourses
         termCode = snap.termCode
         termStartDate = snap.termStartDate
         totalWeeks = max(1, snap.totalWeeks)
@@ -658,7 +792,9 @@ final class CampusStore: ObservableObject {
             termStartDate: termStartDate,
             currentWeek: currentWeek,
             totalWeeks: totalWeeks,
-            lastUpdated: lastUpdated
+            lastUpdated: lastUpdated,
+            scheduleChanges: scheduleChanges,
+            unscheduledCourses: unscheduledCourses
         )
         if let data = try? JSONEncoder().encode(snap) {
             UserDefaults.standard.set(data, forKey: Self.cacheKey)
@@ -808,6 +944,8 @@ final class CampusStore: ObservableObject {
         courses = []
         grades = []
         exams = []
+        scheduleChanges = []
+        unscheduledCourses = []
         termCode = nil
         termStartDate = nil
         currentWeek = nil
@@ -966,9 +1104,11 @@ final class CampusStore: ObservableObject {
         guard generation == authGeneration, !Task.isCancelled else { return }
 
         do {
-            let fetchedCourses = try await api.schedule(term: term)
+            let bundle = try await api.scheduleWithChanges(term: term)
             guard generation == authGeneration else { return }
-            courses = fetchedCourses
+            courses = bundle.courses
+            scheduleChanges = bundle.changes
+            unscheduledCourses = bundle.unscheduled
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
