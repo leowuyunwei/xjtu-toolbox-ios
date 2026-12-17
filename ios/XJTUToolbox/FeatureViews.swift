@@ -307,59 +307,234 @@ struct CampusCardView: View {
     @EnvironmentObject private var store: CampusStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 15) {
+        CampusCardContentView(store: store, card: store.card)
+    }
+}
+
+private struct CampusCardContentView: View {
+    @ObservedObject var store: CampusStore
+    @ObservedObject var card: CampusCardStore
+    @State private var showBarcodeSheet = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                balanceHeroCard
+
+                if !store.isAuthenticated && card.cardInfo == nil {
+                    LoginPrompt(title: "登录校园账号", detail: "实时查看校园卡余额、交易流水与付款码。", target: .jwxt)
+                }
+
+                if let err = card.errorMessage {
+                    InlineMessage(text: err, icon: "exclamationmark.triangle.fill")
+                }
+
+                if !card.transactions.isEmpty || card.cardInfo != nil {
+                    HStack(spacing: 12) {
+                        SummaryTile(
+                            title: "\(card.selectedRange.label)支出",
+                            value: String(format: "¥%.2f", card.totalExpense),
+                            caption: "共 \(card.transactions.filter { $0.amount < 0 }.count) 笔消费",
+                            icon: "arrow.up.right.circle.fill",
+                            color: Color.campusOrange
+                        )
+                        SummaryTile(
+                            title: "\(card.selectedRange.label)充值",
+                            value: String(format: "¥%.2f", card.totalIncome),
+                            caption: "共 \(card.transactions.filter { $0.amount > 0 }.count) 笔入账",
+                            icon: "arrow.down.left.circle.fill",
+                            color: Color.campusGreen
+                        )
+                    }
+                }
+
+                Picker("查询时间范围", selection: $card.selectedRange) {
+                    ForEach(CampusCardRange.allCases) { r in
+                        Text(r.label).tag(r)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: card.selectedRange) { _, _ in
+                    Task { await card.refresh() }
+                }
+
                 HStack {
-                    Label("校园卡", systemImage: "wave.3.right").font(.subheadline.weight(.semibold))
+                    SectionTitle(
+                        title: "交易流水",
+                        subtitle: card.totalCount > 0 ? "共 \(card.totalCount) 条记录" : "消费与充值明细"
+                    )
                     Spacer()
-                    Image(systemName: "creditcard.fill")
+                    if card.isLoading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button {
+                            Task { await card.refresh() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
                 }
-                Text("校园卡余额与流水")
-                    .font(.title2.bold())
-                Text("查看实时余额与消费流水")
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.86))
-            }
-            .foregroundStyle(Color.white)
-            .padding(22)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                LinearGradient(
-                    colors: [Color(red: 0.99, green: 0.61, blue: 0.30), Color(red: 0.94, green: 0.39, blue: 0.35)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 24)
-            )
 
-            VStack(alignment: .leading, spacing: 12) {
-                Text("进入校园卡服务")
-                    .font(.headline)
-                    .foregroundStyle(Color.campusInk)
-                Text("查看校园卡余额、近期消费账单及在线充值。")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.campusMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button {
-                    store.loginRequest = .campusCard
-                } label: {
-                    Label(store.isCardPortalConnected ? "继续查看校园卡" : "打开校园卡", systemImage: "arrow.up.right.square")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-                        .background(Color.campusBlue, in: Capsule())
+                if card.isLoading && card.transactions.isEmpty {
+                    ProgressView("正在同步校园卡流水…")
+                        .frame(maxWidth: .infinity)
+                        .padding(24)
+                } else if card.transactions.isEmpty {
+                    EmptyState(icon: "creditcard", title: "暂无交易记录", detail: "切换时间范围或下拉刷新查看近期账单。")
+                } else {
+                    ForEach(card.transactions) { tx in
+                        HStack(spacing: 12) {
+                            Image(systemName: tx.category.icon)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(tx.category.tint)
+                                .frame(width: 38, height: 38)
+                                .background(tx.category.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(tx.merchant)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.campusInk)
+                                    .lineLimit(1)
+                                Text("\(tx.time) · 余额 ¥\(String(format: "%.2f", tx.balance))")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.campusMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            Text(tx.formattedAmount)
+                                .font(.subheadline.bold().monospacedDigit())
+                                .foregroundStyle(tx.amount >= 0 ? Color.campusGreen : Color.campusInk)
+                        }
+                        .padding(14)
+                        .campusCard()
+                    }
+
+                    if card.canLoadMore {
+                        Button {
+                            Task { await card.loadMore() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if card.isLoadingMore { ProgressView().controlSize(.small) }
+                                Text(card.isLoadingMore ? "正在加载…" : "加载更多流水")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(Color.campusBlue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color.campusBlue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(card.isLoadingMore)
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(18)
-            .campusCard()
-
-            Spacer(minLength: 0)
+            .padding(20)
         }
-        .padding(20)
+        .refreshable {
+            await Task { @MainActor in
+                await card.refresh()
+            }.value
+        }
+        .task {
+            if store.isAuthenticated && (card.cardInfo == nil || card.transactions.isEmpty) {
+                await card.refresh()
+            }
+        }
+        .onChange(of: store.isAuthenticated) { _, authed in
+            if authed {
+                Task { await card.refresh() }
+            }
+        }
+        .sheet(isPresented: $showBarcodeSheet) {
+            PaymentBarcodeSheet(card: card)
+        }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("校园卡")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var balanceHeroCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label(card.cardInfo?.cardType ?? "校园卡", systemImage: "wave.3.right")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if let info = card.cardInfo {
+                    if info.lostFlag {
+                        Text("已挂失")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.red.opacity(0.85), in: Capsule())
+                    } else if info.frozenFlag {
+                        Text("已冻结")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.red.opacity(0.85), in: Capsule())
+                    } else {
+                        Text("状态正常")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.white.opacity(0.20), in: Capsule())
+                    }
+                }
+            }
+
+            HStack(alignment: .lastTextBaseline, spacing: 12) {
+                Text(card.cardInfo.map { String(format: "¥%.2f", $0.balance) } ?? "¥—")
+                    .font(.system(size: 40, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                if let pending = card.cardInfo?.pendingAmount, pending > 0 {
+                    Text(String(format: "待圈存 ¥%.2f", pending))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.9))
+                }
+            }
+
+            if let info = card.cardInfo, !info.account.isEmpty || !info.expireDate.isEmpty {
+                Text(["卡号 \(info.account)", info.expireDate.isEmpty ? nil : "有效期 \(info.expireDate)"].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.86))
+            } else {
+                Text("查看余额、动态付款码与消费流水")
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.86))
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    showBarcodeSheet = true
+                } label: {
+                    Label("付款码", systemImage: "barcode.viewfinder")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(red: 0.94, green: 0.39, blue: 0.35))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.white, in: Capsule())
+                }
+                .disabled(!store.isAuthenticated && card.cardInfo == nil)
+
+                Button {
+                    store.loginRequest = .campusCard
+                } label: {
+                    Label("网页充值 / 挂失", systemImage: "arrow.up.right.square")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.white.opacity(0.20), in: Capsule())
+                }
+            }
+        }
+        .foregroundStyle(Color.white)
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: [Color(red: 0.99, green: 0.61, blue: 0.30), Color(red: 0.94, green: 0.39, blue: 0.35)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 24)
+        )
     }
 }

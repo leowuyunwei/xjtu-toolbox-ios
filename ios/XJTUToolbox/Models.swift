@@ -524,6 +524,7 @@ final class CampusStore: ObservableObject {
     let lms = LmsStore()
     let emptyRoom = EmptyRoomStore()
     let calendar = SchoolCalendarStore()
+    let card = CampusCardStore()
 
     var gpa: Double {
         Self.calculateGPA(for: grades)
@@ -594,6 +595,9 @@ final class CampusStore: ObservableObject {
             await self?.api.persistCookies()
         }
         lms.onAttemptSilentCasRenewal = { [weak self] in
+            await self?.api.attemptSilentCasRenewal() ?? false
+        }
+        card.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
         }
 
@@ -799,6 +803,7 @@ final class CampusStore: ObservableObject {
         await api.clearAllSessionData()
         lms.resetForLogout()
         library.resetForLogout()
+        card.resetForLogout()
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
         courses = []
         grades = []
