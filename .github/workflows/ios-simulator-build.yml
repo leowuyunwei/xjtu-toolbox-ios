@@ -18,49 +18,14 @@ permissions:
 
 jobs:
   build:
-    name: Build iOS Simulator app
-    runs-on: macos-15
+    name: Build iOS Simulator & Unsigned iPhone IPA
+    runs-on: macos-15-intel
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
       - name: Show Xcode version
         run: xcodebuild -version
-
-      - name: Build for iOS Simulator
-        run: |
-          set -euo pipefail
-          mkdir -p build
-          xcodebuild \
-            -project ios/XJTUToolbox.xcodeproj \
-            -scheme XJTUToolbox \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            build 2>&1 | tee build/simulator-build.log
-
-      - name: Surface Simulator build errors
-        if: failure()
-        run: |
-          grep -E "error:" build/simulator-build.log | head -n 25 | while IFS= read -r line; do
-            echo "::error::$line"
-          done || true
-
-      - name: Upload simulator app
-        uses: actions/upload-artifact@v4
-        with:
-          name: XJTUToolbox-simulator-${{ github.sha }}
-          path: build/DerivedData/Build/Products/Debug-iphonesimulator/XJTUToolbox.app
-          if-no-files-found: error
-          retention-days: 7
-
-  unsigned-device-ipa:
-    name: Package unsigned iPhone IPA
-    runs-on: macos-15
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
 
       - name: Build for iPhone device
         run: |
@@ -75,13 +40,6 @@ jobs:
             -derivedDataPath build/DeviceDerivedData \
             CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee build/device-build.log
-
-      - name: Surface iPhone build errors
-        if: failure()
-        run: |
-          grep -E "error:" build/device-build.log | head -n 25 | while IFS= read -r line; do
-            echo "::error::$line"
-          done || true
 
       - name: Package unsigned IPA
         run: |
@@ -99,10 +57,42 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Build for iOS Simulator
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild \
+            -project ios/XJTUToolbox.xcodeproj \
+            -scheme XJTUToolbox \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build/simulator-build.log
+
+      - name: Upload simulator app
+        uses: actions/upload-artifact@v4
+        with:
+          name: XJTUToolbox-simulator-${{ github.sha }}
+          path: build/DerivedData/Build/Products/Debug-iphonesimulator/XJTUToolbox.app
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Surface build errors
+        if: failure()
+        run: |
+          for log in build/device-build.log build/simulator-build.log; do
+            if [[ -f "$log" ]]; then
+              grep -E "error:" "$log" | head -n 25 | while IFS= read -r line; do
+                echo "::error::$line"
+              done
+            fi
+          done || true
+
   signed-ipa:
     name: Build signed iPhone IPA
     if: github.event_name == 'workflow_dispatch' && inputs.build_ipa
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Check out source
         uses: actions/checkout@v4
