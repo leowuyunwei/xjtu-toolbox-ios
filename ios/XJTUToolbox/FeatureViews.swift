@@ -166,6 +166,7 @@ struct GradeView: View {
                         GradeItemCard(
                             grade: grade,
                             isExpanded: expandedIds.contains(grade.id),
+                            jwappScore: store.jwappScore,
                             onToggle: {
                                 if expandedIds.contains(grade.id) {
                                     expandedIds.remove(grade.id)
@@ -291,11 +292,14 @@ struct GradeView: View {
 private struct GradeItemCard: View {
     let grade: Grade
     let isExpanded: Bool
+    @ObservedObject var jwappScore: JwappScoreStore
     let onToggle: () -> Void
 
     var body: some View {
-        Button(action: onToggle) {
-            VStack(alignment: .leading, spacing: 10) {
+        let breakdownState = jwappScore.detailsByGradeId[grade.id]
+
+        VStack(alignment: .leading, spacing: 10) {
+            Button(action: onToggle) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
@@ -326,16 +330,17 @@ private struct GradeItemCard: View {
                         .font(.title3.bold().monospacedDigit())
                         .foregroundStyle(grade.passed ? Color.campusInk : Color.campusOrange)
                         .frame(minWidth: 40, alignment: .trailing)
-                    if grade.hasDetailBreakdown {
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.campusMuted.opacity(0.75))
-                    }
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.campusMuted.opacity(0.75))
                 }
+            }
+            .buttonStyle(.plain)
 
-                if isExpanded && grade.hasDetailBreakdown {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 6) {
+            if isExpanded {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    if grade.hasDetailBreakdown {
                         HStack(spacing: 14) {
                             if let reg = grade.regularScore {
                                 let ratioPart = grade.regularRatio.map { " (\($0)%)" } ?? ""
@@ -361,12 +366,64 @@ private struct GradeItemCard: View {
                                 .foregroundStyle(Color.campusMuted)
                         }
                     }
+
+                    switch breakdownState {
+                    case .loading:
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在查询移动教务分项成绩…")
+                                .font(.caption2)
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                    case .loaded(let components):
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("移动教务分项组成")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(Color.campusBlue)
+                            ForEach(components) { item in
+                                HStack(spacing: 8) {
+                                    Text(item.name)
+                                        .font(.caption)
+                                        .foregroundStyle(Color.campusInk)
+                                    Text(item.percentText)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(Color.campusMuted)
+                                    Spacer()
+                                    Text(item.scoreText.isEmpty ? "—" : item.scoreText)
+                                        .font(.caption.bold().monospacedDigit())
+                                        .foregroundStyle(Color.campusInk)
+                                }
+                                GeometryReader { barGeo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Color.campusCanvas)
+                                        Capsule().fill(Color.campusBlue.opacity(0.65))
+                                            .frame(width: barGeo.size.width * item.percent)
+                                    }
+                                }
+                                .frame(height: 4)
+                            }
+                        }
+                        .padding(10)
+                        .background(Color.campusBlue.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                    case .empty(let msg), .failed(let msg):
+                        Text(msg)
+                            .font(.caption2)
+                            .foregroundStyle(Color.campusMuted)
+                    case nil:
+                        Button {
+                            Task { await jwappScore.loadBreakdown(for: grade) }
+                        } label: {
+                            Label("查询移动教务多维分项（平时/实验/期中/期末）", systemImage: "chart.pie.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.campusBlue)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
-            .padding(16)
-            .campusCard()
         }
-        .buttonStyle(.plain)
+        .padding(16)
+        .campusCard()
     }
 }
 

@@ -689,6 +689,8 @@ final class CampusStore: ObservableObject {
     let faculty = FacultyStore()
     let inbox = YwtbInboxStore()
     let activities = SsActivityStore()
+    let fitness = FitnessStore()
+    let jwappScore = JwappScoreStore()
 
     var gpa: Double {
         Self.calculateGPA(for: grades)
@@ -771,6 +773,12 @@ final class CampusStore: ObservableObject {
             await self?.api.attemptSilentCasRenewal() ?? false
         }
         activities.onAttemptSilentCasRenewal = { [weak self] in
+            await self?.api.attemptSilentCasRenewal() ?? false
+        }
+        fitness.onAttemptSilentCasRenewal = { [weak self] in
+            await self?.api.attemptSilentCasRenewal() ?? false
+        }
+        jwappScore.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
         }
 
@@ -984,6 +992,8 @@ final class CampusStore: ObservableObject {
         evaluation.resetForLogout()
         inbox.resetForLogout()
         activities.resetForLogout()
+        fitness.resetForLogout()
+        jwappScore.resetForLogout()
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
         courses = []
         grades = []

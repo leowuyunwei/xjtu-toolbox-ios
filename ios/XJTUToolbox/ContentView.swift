@@ -761,6 +761,7 @@ struct ToolsView: View {
                     HomeServiceLink(title: "教师主页", subtitle: "学院师资与研究方向", icon: "person.text.rectangle.fill", color: Color.campusTeal, destination: FacultySearchView(facultyStore: store.faculty))
                     HomeServiceLink(title: "校园消息", subtitle: "一网通办待办与通知", icon: "bell.badge.fill", color: Color.campusPurple, destination: CampusInboxView(inboxStore: store.inbox))
                     HomeServiceLink(title: "校园活动", subtitle: "智慧社区报名与签到", icon: "sparkles.rectangle.stack.fill", color: Color.campusGreen, destination: CampusActivitiesView(activityStore: store.activities))
+                    HomeServiceLink(title: "体测成绩", subtitle: "年度体质健康明细", icon: "figure.run", color: Color.campusGreen, destination: FitnessScoreView(fitnessStore: store.fitness))
                     HomeServiceLink(title: "WebVPN 工具", subtitle: "校外访问转换", icon: "network.badge.shield.half.filled", color: Color.campusPurple, destination: WebVPNToolView())
                     HomeServiceLink(title: "校园卡", subtitle: "余额·流水·付款码", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                 }
