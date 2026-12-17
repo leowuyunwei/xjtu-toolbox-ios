@@ -954,6 +954,7 @@ final class CampusStore: ObservableObject {
             lastKeepAliveAt = Date()
             await refresh(force: false)
             Task { await self.lms.refreshTodosSilently() }
+            Task { await self.inbox.load(force: false) }
         case .loginRequired:
             isAuthenticated = false
             refreshSavedAccountSummary()
@@ -976,6 +977,7 @@ final class CampusStore: ObservableObject {
         if isAuthenticated {
             lastKeepAliveAt = Date()
             Task { await self.lms.refreshTodosSilently() }
+            Task { await self.inbox.load(force: false) }
         }
     }
 
@@ -1085,6 +1087,7 @@ final class CampusStore: ObservableObject {
         await refresh(force: false, rerunIfInFlight: false)
         if isAuthenticated {
             Task { await self.lms.refreshTodosSilently() }
+            Task { await self.inbox.load(force: false) }
         }
     }
 

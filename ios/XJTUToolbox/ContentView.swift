@@ -129,6 +129,8 @@ struct HomeView: View {
 
                 HomeLibraryActiveCard(library: store.library)
 
+                HomeCampusInboxCard(inbox: store.inbox)
+
                 SectionTitle(title: "心栖一隅 · 情绪舒缓", subtitle: "忙着赶路时，也记得抱抱当下的自己")
 
                 HomeHumanCareCard()
@@ -238,6 +240,7 @@ struct HomeView: View {
                     .background(Color.campusSurface, in: Circle())
             }
             .disabled(store.isLoading)
+            .accessibilityLabel("刷新校园数据")
         }
     }
 
@@ -459,6 +462,51 @@ private struct HomeUrgentLmsCard: View {
     }
 }
 
+private struct HomeCampusInboxCard: View {
+    @ObservedObject var inbox: YwtbInboxStore
+
+    var body: some View {
+        if let first = inbox.todos.first {
+            let subtitleText = [
+                first.source,
+                first.nodeName,
+                first.isOverdue ? "已超期" : first.timeText
+            ]
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: " · ")
+
+            NavigationLink(destination: CampusInboxView(inboxStore: inbox)) {
+                HStack(spacing: 12) {
+                    Image(systemName: "bell.badge.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.campusPurple)
+                        .frame(width: 40, height: 40)
+                        .background(Color.campusPurple.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("一网通办待办（\(inbox.todos.count) 项）：\(first.title)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.campusInk)
+                            .lineLimit(1)
+                        if !subtitleText.isEmpty {
+                            Text(subtitleText)
+                                .font(.caption)
+                                .foregroundStyle(first.isOverdue ? Color.campusOrange : Color.campusMuted)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.campusMuted)
+                }
+                .padding(15)
+                .campusCard()
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
 struct ScheduleView: View {
     @EnvironmentObject private var store: CampusStore
     @AppStorage("campus.scheduleViewMode.v1") private var viewMode: Int = 0
@@ -590,6 +638,7 @@ struct ScheduleView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .disabled(store.isLoading)
+                    .accessibilityLabel("刷新校园数据")
                 }
 
                 let weekCourses = store.courses.filter { $0.isActive(in: effectiveWeek) }
@@ -746,24 +795,31 @@ struct ToolsView: View {
                     Text("学习与生活").font(.subheadline).foregroundStyle(Color.campusMuted)
                     Text("校园工具箱").font(.largeTitle.bold()).foregroundStyle(Color.campusInk)
                 }
+                SectionTitle(title: "学业与教务", subtitle: "课表·成绩·考试·评教")
+
                 LazyVGrid(columns: columns, spacing: 13) {
                     HomeServiceLink(title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, destination: AgendaView())
-                    HomeServiceLink(title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
+                    HomeServiceLink(title: "我的课表", subtitle: "全学期周次浏览", icon: "calendar", color: Color.campusBlue, destination: ScheduleView())
                     HomeServiceLink(title: "思源学堂", subtitle: "待交作业与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
                     HomeServiceLink(title: "空闲教室", subtitle: "按校区与节次查找", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
                     HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
                     HomeServiceLink(title: "成绩与 GPA", subtitle: "成绩单与绩点均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
-                    HomeServiceLink(title: "我的课表", subtitle: "全学期周次浏览", icon: "calendar", color: Color.campusBlue, destination: ScheduleView())
-                    HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
-                    HomeServiceLink(title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, destination: CampusBusView(busStore: store.bus))
-                    HomeServiceLink(title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, destination: CampusYellowPageView(store: store.yellowPage))
                     HomeServiceLink(title: "学生评教", subtitle: "QMS 一键评教与撤回", icon: "star.bubble.fill", color: Color.campusBlue, destination: CourseEvaluationView(evalStore: store.evaluation))
                     HomeServiceLink(title: "教师主页", subtitle: "学院师资与研究方向", icon: "person.text.rectangle.fill", color: Color.campusTeal, destination: FacultySearchView(facultyStore: store.faculty))
+                }
+
+                SectionTitle(title: "校园生活与服务", subtitle: "选座·校车·消息·活动·体测")
+
+                LazyVGrid(columns: columns, spacing: 13) {
+                    HomeServiceLink(title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
+                    HomeServiceLink(title: "校园卡", subtitle: "余额·流水·付款码", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                     HomeServiceLink(title: "校园消息", subtitle: "一网通办待办与通知", icon: "bell.badge.fill", color: Color.campusPurple, destination: CampusInboxView(inboxStore: store.inbox))
                     HomeServiceLink(title: "校园活动", subtitle: "智慧社区报名与签到", icon: "sparkles.rectangle.stack.fill", color: Color.campusGreen, destination: CampusActivitiesView(activityStore: store.activities))
                     HomeServiceLink(title: "体测成绩", subtitle: "年度体质健康明细", icon: "figure.run", color: Color.campusGreen, destination: FitnessScoreView(fitnessStore: store.fitness))
+                    HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
+                    HomeServiceLink(title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, destination: CampusBusView(busStore: store.bus))
+                    HomeServiceLink(title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, destination: CampusYellowPageView(store: store.yellowPage))
                     HomeServiceLink(title: "WebVPN 工具", subtitle: "校外访问转换", icon: "network.badge.shield.half.filled", color: Color.campusPurple, destination: WebVPNToolView())
-                    HomeServiceLink(title: "校园卡", subtitle: "余额·流水·付款码", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                 }
 
                 SectionTitle(title: "心栖一隅 · 情绪舒缓", subtitle: "照顾好学习之外的心情与休息")
@@ -949,7 +1005,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.5"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.8"
     }
 }
 
@@ -998,7 +1054,7 @@ struct AboutView: View {
                     Text("关于应用")
                         .font(.headline)
                         .foregroundStyle(Color.campusInk)
-                    Text("陪伴交大日常的校园助手，整合课表日程、成绩考试、图书馆选座、空闲教室、思源学堂与情绪舒缓空间。")
+                    Text("陪伴交大日常的校园助手，整合课表日程、成绩分项与绩点模拟、图书馆选座、空闲教室、思源学堂、评教体测、校园消息活动与情绪舒缓空间。")
                         .font(.subheadline)
                         .foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)
