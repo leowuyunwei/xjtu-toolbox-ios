@@ -201,9 +201,6 @@ struct HomeView: View {
                 onDelete: nil
             )
         }
-        .sheet(isPresented: $showExtrasSheet) {
-            ScheduleExtrasSheet(changes: store.scheduleChanges, unscheduled: store.unscheduledCourses)
-        }
         .refreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
