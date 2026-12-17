@@ -205,17 +205,17 @@ final class QmsEvaluationAPI {
                     }
                     anySucceeded = true
                     for course in courses {
-                        let courseName = (course["course_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                        let courseName = (course["course_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank
                             ?? (course["primary_plan_course_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                             ?? "未命名课程"
                         let outerLecturers = (course["lecturers"] as? [Any] ?? [])
-                            .compactMap { Self.strScalar($0)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty }
+                            .compactMap { Self.strScalar($0)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank }
                         let deadlineRaw = (course["evaluation_end_at"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                         let deadline = deadlineRaw.map { String($0.prefix(10)) }
                         let surveys = course["surveys"] as? [[String: Any]] ?? []
                         for survey in surveys {
                             let resp = survey["response"] as? [String: Any]
-                            guard let respId = Self.strScalar(resp?["id"])?.nonEmpty ?? Self.strScalar(survey["response_id"])?.nonEmpty else {
+                            guard let respId = Self.strScalar(resp?["id"])?.nilIfBlank ?? Self.strScalar(survey["response_id"])?.nilIfBlank else {
                                 continue
                             }
                             if seen.contains(respId) { continue }
@@ -314,7 +314,7 @@ final class QmsEvaluationAPI {
 
         let options = question["options"] as? [String: Any]
         let subs = (question["sub_questions"] as? [[String: Any]] ?? [])
-            .compactMap { strScalar($0["id"])?.nonEmpty }
+            .compactMap { strScalar($0["id"])?.nilIfBlank }
         let bestChoice = (question["choices"] as? [[String: Any]])?.first
 
         var fields: [String: Any] = [
@@ -455,7 +455,7 @@ final class QmsEvaluationAPI {
                 }.filter { !$0.isEmpty }
                 if !parts.isEmpty { return parts.joined(separator: "；") }
             }
-            if let msg = (obj["message"] as? String)?.nonEmpty ?? (obj["error"] as? String)?.nonEmpty {
+            if let msg = (obj["message"] as? String)?.nilIfBlank ?? (obj["error"] as? String)?.nilIfBlank {
                 return msg
             }
         }
@@ -473,7 +473,7 @@ final class QmsEvaluationAPI {
     }
 
     private func persistQmsCookies() {
-        let qmsCookies = cookieJar.allCookies.filter { $0.domain.lowercased().contains("xjtu.edu.cn") }
+        let qmsCookies = cookieJar.allCookies().filter { $0.domain.lowercased().contains("xjtu.edu.cn") }
         guard !qmsCookies.isEmpty else { return }
         SessionCookieVault.save(SessionCookieVault.promoteSessionCookies(qmsCookies))
     }
@@ -1165,23 +1165,23 @@ final class FacultyAPI {
 
     private static func parseMember(_ row: [String: Any]) -> FacultyMember {
         let directions: [String] = (row["researchDirectionList"] as? [[String: Any]] ?? [])
-            .compactMap { ($0["researchDirectionTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty }
+            .compactMap { ($0["researchDirectionTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank }
         return FacultyMember(
             teacherId: int64Val(row["teacherId"]),
             name: ((row["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             englishName: ((row["ename"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             homepageUrl: normalizeHomepage((row["url"] as? String) ?? ""),
-            collegeName: (((row["collegeName"] as? String)?.nonEmpty) ?? ((row["unit"] as? String) ?? "")).trimmingCharacters(in: .whitespacesAndNewlines),
+            collegeName: (((row["collegeName"] as? String)?.nilIfBlank) ?? ((row["unit"] as? String) ?? "")).trimmingCharacters(in: .whitespacesAndNewlines),
             proRank: ((row["prorank"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             job: ((row["job"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             discipline: ((row["discipline"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             degree: ((row["degree"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             isDoctoralTutor: intVal(row["doctorTutor"]) == 1,
             isMasterTutor: intVal(row["gtutor"]) == 1,
-            profile: (((row["profile"] as? String)?.nonEmpty) ?? ((row["profileSummary"] as? String) ?? "")).trimmingCharacters(in: .whitespacesAndNewlines),
+            profile: (((row["profile"] as? String)?.nilIfBlank) ?? ((row["profileSummary"] as? String) ?? "")).trimmingCharacters(in: .whitespacesAndNewlines),
             researchDirections: directions,
             email: ((row["email"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-            phone: (((row["phone"] as? String)?.nonEmpty) ?? ((row["mobilephone"] as? String) ?? "")).trimmingCharacters(in: .whitespacesAndNewlines),
+            phone: (((row["phone"] as? String)?.nilIfBlank) ?? ((row["mobilephone"] as? String) ?? "")).trimmingCharacters(in: .whitespacesAndNewlines),
             officeLocation: ((row["officeLocation"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             address: ((row["address"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             entryTime: ((row["entryTime"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1690,5 +1690,12 @@ private struct FacultyDetailSheet: View {
                 }
             }
         }
+    }
+}
+
+private extension String {
+    var nilIfBlank: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
