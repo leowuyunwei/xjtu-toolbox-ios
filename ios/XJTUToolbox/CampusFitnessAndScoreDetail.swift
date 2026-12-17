@@ -350,7 +350,7 @@ final class FitnessAPI {
         delegate.reset()
     }
 
-    func ensureSession(force: Bool = false) async throws -> FitnessProtocol.Launch {
+    private func ensureSession(force: Bool = false) async throws -> FitnessProtocol.Launch {
         if !force, let activeLaunch {
             return activeLaunch
         }
