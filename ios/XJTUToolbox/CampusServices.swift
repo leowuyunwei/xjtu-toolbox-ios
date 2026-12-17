@@ -788,6 +788,9 @@ struct LmsUploadItem: Identifiable, Codable, Equatable {
     let id: Int
     let name: String
     let size: Int
+    var referenceId: Int = 0
+    var attachmentUrl: String? = nil
+    var downloadUrl: String? = nil
 
     var readableSize: String {
         if size <= 0 { return "" }
@@ -797,6 +800,59 @@ struct LmsUploadItem: Identifiable, Codable, Equatable {
     }
 }
 
+struct LmsReplayVideo: Identifiable, Codable, Equatable {
+    let id: Int
+    let label: String
+    let playUrl: String
+    let downloadUrl: String
+    let playType: String
+    let size: Int
+    let isBestAudio: Bool
+
+    var displayLabel: String {
+        switch label.lowercased() {
+        case "instructor": "教师画面"
+        case "encoder": "电脑屏幕"
+        default: label.isEmpty ? "课堂视频 \(id)" : label
+        }
+    }
+
+    var preferredPlayURL: URL? {
+        if !playUrl.isEmpty, let u = URL(string: playUrl) { return u }
+        if !downloadUrl.isEmpty, let u = URL(string: downloadUrl) { return u }
+        return nil
+    }
+}
+
+struct LmsLiveStream: Identifiable, Codable, Equatable {
+    let id: String
+    let label: String
+    let streamUrl: String
+    let type: String
+
+    var url: URL? { URL(string: streamUrl) }
+}
+
+struct LmsForumReply: Identifiable, Equatable {
+    let id: Int
+    let contentText: String
+    let authorName: String
+    let createdAt: String
+    let likeCount: Int
+    let subReplies: [LmsForumReply]
+}
+
+struct LmsForumTopic: Identifiable, Equatable {
+    let id: Int
+    let title: String
+    let contentText: String
+    let authorName: String
+    let createdAt: String
+    let replyCount: Int
+    let likeCount: Int
+    let uploads: [LmsUploadItem]
+}
+
 struct LmsSubmissionSummary: Identifiable, Equatable {
     let id: Int
     let statusLabel: String
@@ -804,6 +860,10 @@ struct LmsSubmissionSummary: Identifiable, Equatable {
     let submittedAt: String?
     let instructorComment: String
     let isDraft: Bool
+    var contentText: String = ""
+    var uploads: [LmsUploadItem] = []
+    var teacherUploads: [LmsUploadItem] = []
+    var submitterName: String = ""
 }
 
 struct LmsActivityItem: Identifiable, Codable, Equatable {
@@ -818,10 +878,15 @@ struct LmsActivityItem: Identifiable, Codable, Equatable {
     var descriptionText: String? = nil
     var userSubmitCount: Int = 0
     var submitByGroup: Bool = false
+    var groupId: Int? = nil
     var averageScore: Double? = nil
     var highestScore: Double? = nil
     var lowestScore: Double? = nil
     var uploads: [LmsUploadItem] = []
+    var replayCode: String? = nil
+    var forumCategoryId: Int? = nil
+    var liveStreams: [LmsLiveStream] = []
+    var inlineReplayVideos: [LmsReplayVideo] = []
 
     var typeLabel: String {
         switch type {
@@ -869,6 +934,7 @@ struct LmsBulletinItem: Identifiable, Codable, Equatable {
     let contentText: String
     let authorName: String
     let createdAt: String
+    var uploads: [LmsUploadItem] = []
 }
 
 enum LmsTimeFormatter {
@@ -1201,13 +1267,15 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
             let creator = obj["created_by"] as? [String: Any]
             let rawCreated = strVal(obj["created_at"]) ?? ""
             let displayCreated = LmsTimeFormatter.parseInstant(rawCreated).map(LmsTimeFormatter.formatCampusDateTime) ?? rawCreated
+            let uploads = Self.parseUploads(obj["uploads"])
             return LmsBulletinItem(
                 id: id,
                 courseId: courseId,
                 title: strVal(obj["title"]) ?? "课程公告",
                 contentText: LmsTimeFormatter.htmlToPlainText(strVal(obj["content"])),
                 authorName: strVal(creator?["name"]) ?? "教师",
-                createdAt: displayCreated
+                createdAt: displayCreated,
+                uploads: uploads
             )
         }
     }
@@ -1227,14 +1295,7 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
         let rawBody = strVal(dataObj?["description"])?.nonEmptyTrimmed ?? strVal(dataObj?["content"])?.nonEmptyTrimmed
         let plainBody = LmsTimeFormatter.htmlToPlainText(rawBody)
 
-        let uploads = (obj["uploads"] as? [[String: Any]] ?? []).compactMap { u -> LmsUploadItem? in
-            guard let uid = intVal(u["id"]) else { return nil }
-            return LmsUploadItem(
-                id: uid,
-                name: strVal(u["name"]) ?? "附件",
-                size: intVal(u["size"]) ?? 0
-            )
-        }
+        let uploads = Self.parseUploads(obj["uploads"])
 
         let endTime = strVal(obj["end_time"]) ?? brief?.endTime
         let mergedDeadline: String? = {
@@ -1243,6 +1304,33 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
             if type == "homework" { return endTime }
             return nil
         }()
+
+        let lessonResource = obj["lesson_resource"] as? [String: Any]
+        let lessonProps = lessonResource?["properties"] as? [String: Any]
+        let extLive = dataObj?["external_live_detail"] as? [String: Any]
+        let replayCode = strVal(obj["replay_code"])?.nonEmptyTrimmed
+            ?? strVal(lessonProps?["replay_code"])?.nonEmptyTrimmed
+            ?? strVal(extLive?["replay_id"])?.nonEmptyTrimmed
+        let forumCatId = intVal(obj["topic_category_id"])
+            ?? intVal(obj["category_id"])
+            ?? intVal(dataObj?["topic_category_id"])
+            ?? intVal(dataObj?["category_id"])
+
+        let liveStreams: [LmsLiveStream] = (extLive?["streams"] as? [[String: Any]] ?? []).enumerated().compactMap { idx, s in
+            let src = strVal(s["src"])?.nonEmptyTrimmed ?? strVal(s["stream_url"])?.nonEmptyTrimmed ?? ""
+            guard !src.isEmpty else { return nil }
+            let rawLabel = strVal(s["label"])?.nonEmptyTrimmed ?? "直播流 \(idx + 1)"
+            let labelText: String = {
+                switch rawLabel.lowercased() {
+                case "instructor": return "教师画面"
+                case "encoder": return "电脑屏幕"
+                default: return rawLabel
+                }
+            }()
+            return LmsLiveStream(id: "\(idx)-\(src)", label: labelText, streamUrl: src, type: strVal(s["type"]) ?? "")
+        }
+
+        let inlineReplays = Self.parseReplayVideos(extLive?["replay_videos"])
 
         let detail = LmsActivityItem(
             id: intVal(obj["id"]) ?? activityId,
@@ -1256,10 +1344,15 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
             descriptionText: plainBody.isEmpty ? nil : plainBody,
             userSubmitCount: intVal(obj["user_submit_count"]) ?? 0,
             submitByGroup: boolVal(obj["submit_by_group"]),
+            groupId: intVal(obj["group_id"]),
             averageScore: dblVal(obj["average_score"]),
             highestScore: dblVal(obj["highest_score"]),
             lowestScore: dblVal(obj["lowest_score"]),
-            uploads: uploads
+            uploads: uploads,
+            replayCode: replayCode,
+            forumCategoryId: forumCatId,
+            liveStreams: liveStreams,
+            inlineReplayVideos: inlineReplays
         )
 
         var submissions: [LmsSubmissionSummary] = []
@@ -1285,8 +1378,9 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
               let rows = root["list"] as? [[String: Any]] else {
             return []
         }
-        return rows.compactMap { item in
-            guard let sid = intVal(item["id"]) else { return nil }
+        var parsed: [LmsSubmissionSummary] = []
+        for item in rows {
+            guard let sid = intVal(item["id"]) else { continue }
             let isDraft = boolVal(item["is_draft"])
             let rawStatus = strVal(item["status"]) ?? ""
             let statusLabel: String
@@ -1307,14 +1401,266 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
             let comment = strVal(item["instructor_comment"])?.nonEmptyTrimmed
                 ?? strVal(sc?["comment"])?.nonEmptyTrimmed ?? ""
             let subAt = strVal(item["submitted_at"]).flatMap(LmsTimeFormatter.parseInstant).map(LmsTimeFormatter.formatCampusDateTime)
+            let creator = item["created_by"] as? [String: Any]
+            let submitterName = strVal(creator?["name"]) ?? ""
+            let contentText = LmsTimeFormatter.htmlToPlainText(strVal(item["content"]))
+            var studentUploads = Self.parseUploads(item["uploads"])
+            let teacherUploads = Self.parseUploads(sc?["uploads"])
 
-            return LmsSubmissionSummary(
+            if !studentUploads.isEmpty, let markedMap = try? await fetchMarkedAttachmentMap(submissionId: sid), !markedMap.isEmpty {
+                studentUploads = studentUploads.map { u in
+                    var copy = u
+                    copy.attachmentUrl = markedMap[u.name.lowercased()]
+                    return copy
+                }
+            }
+
+            parsed.append(LmsSubmissionSummary(
                 id: sid,
                 statusLabel: statusLabel,
                 scoreDisplay: scoreText,
                 submittedAt: subAt,
                 instructorComment: LmsTimeFormatter.htmlToPlainText(comment),
-                isDraft: isDraft
+                isDraft: isDraft,
+                contentText: contentText,
+                uploads: studentUploads,
+                teacherUploads: teacherUploads,
+                submitterName: submitterName
+            ))
+        }
+        return parsed
+    }
+
+    private func fetchMarkedAttachmentMap(submissionId: Int) async throws -> [String: String] {
+        let data = try await sendJSON(path: "/api/submissions/\(submissionId)/marked_attachments", method: "GET")
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rules = root["rules"] as? [[String: Any]] else { return [:] }
+        var map: [String: String] = [:]
+        for r in rules {
+            let name = strVal(r["origin_upload_name"])?.nonEmptyTrimmed
+                ?? strVal(r["origin_name"])?.nonEmptyTrimmed
+                ?? strVal(r["name"])?.nonEmptyTrimmed
+            let url = strVal(r["marked_attachment_url"])?.nonEmptyTrimmed
+                ?? strVal(r["attachment_url"])?.nonEmptyTrimmed
+                ?? strVal(r["url"])?.nonEmptyTrimmed
+            if let name, let url {
+                map[name.lowercased()] = url
+            }
+        }
+        return map
+    }
+
+    func resolvedStudentId() async -> Int? {
+        guard let uid = try? await resolveCurrentUserId(), uid > 0 else { return nil }
+        return uid
+    }
+
+    func warmUpH5Session() async {
+        _ = try? await ensureLmsSession(forceReload: false)
+        let saved = SessionCookieVault.load()
+        let wkStore = WKWebsiteDataStore.default().httpCookieStore
+        let existing: [HTTPCookie] = await withCheckedContinuation { continuation in
+            wkStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+        let merged = SessionCookieVault.promoteSessionCookies(existing + saved)
+        SessionCookieVault.save(merged)
+        for cookie in merged {
+            await withCheckedContinuation { continuation in
+                wkStore.setCookie(cookie) { continuation.resume() }
+            }
+        }
+    }
+
+    func downloadUploadFile(upload: LmsUploadItem, preferMarked: Bool = false) async throws -> URL {
+        let targetURLString: String
+        if preferMarked, let marked = upload.attachmentUrl, !marked.isEmpty {
+            targetURLString = marked
+        } else if let direct = upload.downloadUrl, !direct.isEmpty {
+            targetURLString = direct
+        } else if upload.id > 0 {
+            targetURLString = "https://lms.xjtu.edu.cn/api/uploads/\(upload.id)/blob"
+        } else if let fallback = upload.attachmentUrl, !fallback.isEmpty {
+            targetURLString = fallback
+        } else {
+            throw CampusAPIError.invalidResponse("找不到附件下载地址。")
+        }
+
+        guard let url = URL(string: targetURLString) else {
+            throw CampusAPIError.invalidResponse("附件地址无效。")
+        }
+
+        try await ensureLmsSession(forceReload: false)
+
+        let wkCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+        let jar = CampusCookieJar()
+        jar.setCookies(SessionCookieVault.load())
+        jar.setCookies(SessionCookieVault.promoteSessionCookies(wkCookies))
+
+        let delegate = CampusRedirectDelegate(cookieJar: jar)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 120
+        let dlSession = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        defer { dlSession.invalidateAndCancel() }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        req.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://lms.xjtu.edu.cn/user/courses", forHTTPHeaderField: "Referer")
+        if let header = jar.cookieHeaderValue(for: url) {
+            req.setValue(header, forHTTPHeaderField: "Cookie")
+        }
+
+        let (data, response) = try await dlSession.data(for: req)
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
+        if status == 403 {
+            throw CampusAPIError.service("该活动已结束或暂无权限下载此附件。")
+        }
+        if status == 401 || http?.url?.host?.lowercased() == "login.xjtu.edu.cn" {
+            throw CampusAPIError.loginRequired
+        }
+        guard (200..<300).contains(status) else {
+            throw CampusAPIError.service("下载附件失败（HTTP \(status)）。")
+        }
+
+        let cleanName = upload.name
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileName = cleanName.isEmpty ? "attachment_\(upload.id)" : cleanName
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("LmsDownloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let destURL = dir.appendingPathComponent("\(upload.id)_\(fileName)")
+        try data.write(to: destURL, options: .atomic)
+        return destURL
+    }
+
+    func fetchReplayVideos(activityId: Int, replayCode: String) async throws -> [LmsReplayVideo] {
+        let playerData = try await sendJSON(path: "/api/lessons/\(activityId)/player-url?from_page=course", method: "GET")
+        guard let playerRoot = try JSONSerialization.jsonObject(with: playerData) as? [String: Any],
+              let playerURLStr = strVal(playerRoot["url"])?.nonEmptyTrimmed,
+              let playerToken = URLComponents(string: playerURLStr)?.queryItems?.first(where: { $0.name == "token" })?.value,
+              !playerToken.isEmpty else {
+            throw CampusAPIError.invalidResponse("未能获取课堂回放播放凭证。")
+        }
+
+        let encodedToken = playerToken.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? playerToken
+        guard let embedURL = URL(string: "https://rms-v5.xjtu.edu.cn/api/v1/auth/embed-token?token=\(encodedToken)") else {
+            throw CampusAPIError.invalidResponse("回放鉴权地址无效。")
+        }
+        var embedReq = URLRequest(url: embedURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        embedReq.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        embedReq.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        let (embedData, _) = try await URLSession.shared.data(for: embedReq)
+        guard let embedRoot = try JSONSerialization.jsonObject(with: embedData) as? [String: Any],
+              let rmsToken = strVal(embedRoot["data"])?.nonEmptyTrimmed else {
+            throw CampusAPIError.service("换取课堂视频令牌失败。")
+        }
+
+        guard let captureURL = URL(string: "https://rms-v5.xjtu.edu.cn/api/embed/lesson-activities/captures/\(replayCode)?lesson_activity_id=\(activityId)") else {
+            throw CampusAPIError.invalidResponse("课堂视频地址无效。")
+        }
+        var capReq = URLRequest(url: captureURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        capReq.setValue("Bearer \(rmsToken)", forHTTPHeaderField: "Authorization")
+        capReq.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        capReq.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        let (capData, _) = try await URLSession.shared.data(for: capReq)
+        guard let capRoot = try JSONSerialization.jsonObject(with: capData) as? [String: Any] else {
+            return []
+        }
+        let rawList = (capRoot["lesson_videos"] as? [[String: Any]])
+            ?? ((capRoot["data"] as? [String: Any])?["lesson_videos"] as? [[String: Any]])
+            ?? []
+        return Self.parseReplayVideos(rawList)
+    }
+
+    func fetchForumTopics(categoryId: Int, page: Int = 1) async throws -> [LmsForumTopic] {
+        let cond = #"{"topic_sort_by":{"predicate":"lastUpdatedDate","reverse":true}}"#
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let fields = "id,title,created_by(id,name,nickname,comment),group_id,created_at,updated_at,content,reply_count,like_count,uploads"
+        let path = "/api/forum/categories/\(categoryId)?conditions=\(cond)&fields=\(fields)&page=\(page)"
+        let data = try await sendJSON(path: path, method: "GET")
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["result"] as? [String: Any],
+              let rows = result["topics"] as? [[String: Any]] else {
+            return []
+        }
+        return rows.compactMap { obj in
+            guard let id = intVal(obj["id"]) else { return nil }
+            let creator = obj["created_by"] as? [String: Any]
+            let rawCreated = strVal(obj["created_at"]) ?? ""
+            let formattedDate = LmsTimeFormatter.parseInstant(rawCreated).map(LmsTimeFormatter.formatCampusDateTime) ?? rawCreated
+            return LmsForumTopic(
+                id: id,
+                title: strVal(obj["title"]) ?? "讨论话题",
+                contentText: LmsTimeFormatter.htmlToPlainText(strVal(obj["content"])),
+                authorName: strVal(creator?["name"]) ?? "同学",
+                createdAt: formattedDate,
+                replyCount: intVal(obj["reply_count"]) ?? 0,
+                likeCount: intVal(obj["like_count"]) ?? 0,
+                uploads: Self.parseUploads(obj["uploads"])
+            )
+        }
+    }
+
+    func fetchForumReplies(topicId: Int) async throws -> [LmsForumReply] {
+        let data = try await sendJSON(path: "/api/forum/topics/\(topicId)/replies", method: "GET")
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = root["result"] as? [[String: Any]] else {
+            return []
+        }
+        return rows.compactMap { Self.parseForumReply($0) }
+    }
+
+    private static func parseForumReply(_ obj: [String: Any]) -> LmsForumReply? {
+        guard let id = intVal(obj["id"]) else { return nil }
+        let creator = obj["created_by"] as? [String: Any]
+        let rawCreated = strVal(obj["created_at"]) ?? ""
+        let formattedDate = LmsTimeFormatter.parseInstant(rawCreated).map(LmsTimeFormatter.formatCampusDateTime) ?? rawCreated
+        let subs = (obj["comments"] as? [[String: Any]] ?? []).compactMap { parseForumReply($0) }
+        return LmsForumReply(
+            id: id,
+            contentText: LmsTimeFormatter.htmlToPlainText(strVal(obj["content"])),
+            authorName: strVal(creator?["name"]) ?? "同学",
+            createdAt: formattedDate,
+            likeCount: intVal(obj["like_count"]) ?? 0,
+            subReplies: subs
+        )
+    }
+
+    private static func parseUploads(_ any: Any?) -> [LmsUploadItem] {
+        guard let list = any as? [[String: Any]] else { return [] }
+        return list.compactMap { u -> LmsUploadItem? in
+            let uid = intVal(u["id"]) ?? 0
+            let name = strVal(u["name"])?.nonEmptyTrimmed ?? "附件"
+            guard uid > 0 || strVal(u["download_url"]) != nil else { return nil }
+            return LmsUploadItem(
+                id: uid,
+                name: name,
+                size: intVal(u["size"]) ?? 0,
+                referenceId: intVal(u["reference_id"]) ?? 0,
+                attachmentUrl: strVal(u["attachment_url"])?.nonEmptyTrimmed,
+                downloadUrl: strVal(u["download_url"])?.nonEmptyTrimmed
+            )
+        }
+    }
+
+    private static func parseReplayVideos(_ any: Any?) -> [LmsReplayVideo] {
+        guard let list = any as? [[String: Any]] else { return [] }
+        return list.compactMap { v -> LmsReplayVideo? in
+            guard let id = intVal(v["id"]) else { return nil }
+            return LmsReplayVideo(
+                id: id,
+                label: strVal(v["label"]) ?? "",
+                playUrl: strVal(v["play_url"]) ?? "",
+                downloadUrl: strVal(v["download_url"]) ?? "",
+                playType: strVal(v["play_type"]) ?? "",
+                size: intVal(v["size"]) ?? 0,
+                isBestAudio: boolVal(v["is_best_audio"])
             )
         }
     }

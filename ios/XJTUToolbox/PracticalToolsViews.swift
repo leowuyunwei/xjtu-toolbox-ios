@@ -834,6 +834,9 @@ struct LmsCourseDetailView: View {
     @State private var errorText: String?
     @State private var selectedActivity: LmsActivityItem?
     @State private var didApplyInitialHighlight = false
+    @State private var previewFile: PreviewableLocalFile?
+    @State private var downloadingUploadId: Int?
+    @State private var downloadError: String?
 
     var body: some View {
         ScrollView {
@@ -907,11 +910,28 @@ struct LmsCourseDetailView: View {
                                         .foregroundStyle(Color.campusInk.opacity(0.9))
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
+                                if !b.uploads.isEmpty {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ForEach(b.uploads) { file in
+                                            LmsUploadActionRow(
+                                                upload: file,
+                                                isDownloading: downloadingUploadId == file.id,
+                                                isDownloadingMarked: false,
+                                                onOpen: { Task { await downloadAndPreview(file) } },
+                                                onOpenMarked: nil
+                                            )
+                                        }
+                                    }
+                                    .padding(.top, 4)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
                             .campusCard()
                         }
+                    }
+                    if let downloadError {
+                        InlineMessage(text: downloadError, icon: "exclamationmark.triangle.fill")
                     }
                 }
             }
@@ -919,6 +939,10 @@ struct LmsCourseDetailView: View {
         }
         .sheet(item: $selectedActivity) { brief in
             LmsActivityDetailSheet(lms: lms, brief: brief)
+        }
+        .sheet(item: $previewFile) { item in
+            QuickLookPreviewSheet(url: item.url)
+                .ignoresSafeArea()
         }
         .task { await loadCourseData() }
         .refreshable {
@@ -929,6 +953,18 @@ struct LmsCourseDetailView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle(courseTitle)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func downloadAndPreview(_ upload: LmsUploadItem) async {
+        downloadingUploadId = upload.id
+        downloadError = nil
+        defer { downloadingUploadId = nil }
+        do {
+            let localURL = try await lms.api.downloadUploadFile(upload: upload)
+            previewFile = PreviewableLocalFile(url: localURL, title: upload.name)
+        } catch {
+            downloadError = error.localizedDescription
+        }
     }
 
     private func loadCourseData() async {
@@ -961,8 +997,18 @@ private struct LmsActivityDetailSheet: View {
 
     @State private var detail: LmsActivityItem?
     @State private var submissions: [LmsSubmissionSummary] = []
+    @State private var replayVideos: [LmsReplayVideo] = []
+    @State private var studentId: Int?
     @State private var isLoading = true
+    @State private var isLoadingVideos = false
     @State private var errorText: String?
+    @State private var downloadError: String?
+    @State private var downloadingUploadId: Int?
+    @State private var downloadingMarkedId: Int?
+    @State private var previewFile: PreviewableLocalFile?
+    @State private var h5Target: IdentifiableURL?
+    @State private var mediaTarget: PlayableMediaItem?
+    @State private var showForumSheet = false
 
     var body: some View {
         NavigationStack {
@@ -989,6 +1035,49 @@ private struct LmsActivityDetailSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(Color.campusMuted)
                         }
+
+                        if current.type == "homework" && !current.isClosed,
+                           let submitURL = LmsSubmissionUrlHelper.homeworkSubmissionURL(activity: current, studentId: studentId) {
+                            Button {
+                                h5Target = IdentifiableURL(url: submitURL)
+                            } label: {
+                                Label(current.userSubmitCount > 0 ? "修改 / 重新提交作业" : "去提交作业（支持选附件与正文）", systemImage: "square.and.arrow.up.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color.campusBlue, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
+                        } else if current.type == "exam",
+                                  let examURL = LmsSubmissionUrlHelper.examURL(activity: current) {
+                            Button {
+                                h5Target = IdentifiableURL(url: examURL)
+                            } label: {
+                                Label("在内置网页中打开测试", systemImage: "pencil.and.list.clipboard")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color.campusBlue, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
+                        } else if current.type == "forum", let catId = current.forumCategoryId, catId > 0 {
+                            Button {
+                                showForumSheet = true
+                            } label: {
+                                Label("查看讨论区话题与回复", systemImage: "bubble.left.and.bubble.right.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color.campusBlue, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
@@ -998,6 +1087,62 @@ private struct LmsActivityDetailSheet: View {
                         ProgressView("正在读取活动详情…").frame(maxWidth: .infinity).padding(20)
                     } else if let errorText {
                         InlineMessage(text: errorText, icon: "exclamationmark.triangle.fill")
+                    }
+
+                    if let downloadError {
+                        InlineMessage(text: downloadError, icon: "exclamationmark.triangle.fill")
+                    }
+
+                    if !current.liveStreams.isEmpty || !replayVideos.isEmpty || isLoadingVideos {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(current.type == "lecture_live" && !current.liveStreams.isEmpty ? "课堂直播与回放" : "课堂录像回放")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Color.campusInk)
+                            if isLoadingVideos {
+                                ProgressView("正在读取视频清晰度列表…").controlSize(.small)
+                            }
+                            ForEach(current.liveStreams) { stream in
+                                if let streamURL = stream.url {
+                                    Button {
+                                        mediaTarget = PlayableMediaItem(title: "\(current.title) · \(stream.label)", url: streamURL)
+                                    } label: {
+                                        HStack {
+                                            Label("观看直播：\(stream.label)", systemImage: "dot.radiowaves.left.and.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(Color.campusOrange)
+                                            Spacer()
+                                            Image(systemName: "play.circle.fill")
+                                                .foregroundStyle(Color.campusOrange)
+                                        }
+                                        .padding(11)
+                                        .background(Color.campusOrange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            ForEach(replayVideos) { video in
+                                if let videoURL = video.preferredPlayURL {
+                                    Button {
+                                        mediaTarget = PlayableMediaItem(title: "\(current.title) · \(video.displayLabel)", url: videoURL)
+                                    } label: {
+                                        HStack {
+                                            Label("观看回放：\(video.displayLabel)", systemImage: "play.rectangle.fill")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(Color.campusBlue)
+                                            Spacer()
+                                            Image(systemName: "play.circle.fill")
+                                                .foregroundStyle(Color.campusBlue)
+                                        }
+                                        .padding(11)
+                                        .background(Color.campusBlue.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .campusCard()
                     }
 
                     if let desc = (detail ?? brief).descriptionText, !desc.isEmpty {
@@ -1039,11 +1184,16 @@ private struct LmsActivityDetailSheet: View {
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(Color.campusInk)
                             ForEach(submissions) { sub in
-                                VStack(alignment: .leading, spacing: 5) {
+                                VStack(alignment: .leading, spacing: 6) {
                                     HStack {
                                         Text(sub.statusLabel)
                                             .font(.caption.weight(.bold))
                                             .foregroundStyle(sub.isDraft ? Color.campusOrange : Color.campusGreen)
+                                        if !sub.submitterName.isEmpty {
+                                            Text("· \(sub.submitterName)")
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.campusMuted)
+                                        }
                                         Spacer()
                                         Text("得分：\(sub.scoreDisplay)")
                                             .font(.caption.weight(.semibold))
@@ -1054,14 +1204,48 @@ private struct LmsActivityDetailSheet: View {
                                             .font(.caption2)
                                             .foregroundStyle(Color.campusMuted)
                                     }
+                                    if !sub.contentText.isEmpty {
+                                        Text(sub.contentText)
+                                            .font(.caption)
+                                            .foregroundStyle(Color.campusInk.opacity(0.88))
+                                            .padding(.top, 2)
+                                    }
                                     if !sub.instructorComment.isEmpty {
                                         Text("教师评语：\(sub.instructorComment)")
                                             .font(.caption)
                                             .foregroundStyle(Color.campusBlue)
                                     }
+                                    if !sub.uploads.isEmpty {
+                                        ForEach(sub.uploads) { file in
+                                            LmsUploadActionRow(
+                                                upload: file,
+                                                isDownloading: downloadingUploadId == file.id,
+                                                isDownloadingMarked: downloadingMarkedId == file.id,
+                                                onOpen: { Task { await downloadAndPreview(file, marked: false) } },
+                                                onOpenMarked: file.attachmentUrl != nil ? {
+                                                    Task { await downloadAndPreview(file, marked: true) }
+                                                } : nil
+                                            )
+                                        }
+                                    }
+                                    if !sub.teacherUploads.isEmpty {
+                                        Text("教师反馈附件")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(Color.campusMuted)
+                                            .padding(.top, 2)
+                                        ForEach(sub.teacherUploads) { file in
+                                            LmsUploadActionRow(
+                                                upload: file,
+                                                isDownloading: downloadingUploadId == file.id,
+                                                isDownloadingMarked: false,
+                                                onOpen: { Task { await downloadAndPreview(file, marked: false) } },
+                                                onOpenMarked: nil
+                                            )
+                                        }
+                                    }
                                 }
                                 .padding(12)
-                                .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
+                                .background(Color.campusSurface, in: RoundedRectangle(cornerRadius: 12))
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1071,21 +1255,17 @@ private struct LmsActivityDetailSheet: View {
 
                     if let uploads = detail?.uploads, !uploads.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("附件列表 (\(uploads.count))")
+                            Text("课件与附件 (\(uploads.count))")
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(Color.campusInk)
                             ForEach(uploads) { file in
-                                HStack {
-                                    Image(systemName: "paperclip").foregroundStyle(Color.campusBlue)
-                                    Text(file.name)
-                                        .font(.caption)
-                                        .foregroundStyle(Color.campusInk)
-                                        .lineLimit(2)
-                                    Spacer()
-                                    Text(file.readableSize)
-                                        .font(.caption2)
-                                        .foregroundStyle(Color.campusMuted)
-                                }
+                                LmsUploadActionRow(
+                                    upload: file,
+                                    isDownloading: downloadingUploadId == file.id,
+                                    isDownloadingMarked: false,
+                                    onOpen: { Task { await downloadAndPreview(file, marked: false) } },
+                                    onOpenMarked: nil
+                                )
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1094,6 +1274,29 @@ private struct LmsActivityDetailSheet: View {
                     }
                 }
                 .padding(20)
+            }
+            .sheet(item: $previewFile) { item in
+                QuickLookPreviewSheet(url: item.url)
+                    .ignoresSafeArea()
+            }
+            .sheet(item: $h5Target) { target in
+                LmsH5WebSheet(
+                    title: brief.type == "exam" ? "在线测试" : "提交作业",
+                    url: target.url,
+                    lms: lms
+                ) {
+                    await reloadActivity()
+                    await lms.refreshTodosSilently()
+                }
+            }
+            .sheet(item: $mediaTarget) { item in
+                LmsMediaPlayerSheet(media: item)
+                    .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showForumSheet) {
+                if let catId = (detail ?? brief).forumCategoryId {
+                    LmsForumSheet(lms: lms, title: (detail ?? brief).title, categoryId: catId)
+                }
             }
             .background(Color.campusCanvas.ignoresSafeArea())
             .navigationTitle("活动详情")
@@ -1104,16 +1307,45 @@ private struct LmsActivityDetailSheet: View {
                 }
             }
             .task {
-                isLoading = true
-                do {
-                    let loaded = try await lms.api.fetchActivityDetail(activityId: brief.id, brief: brief)
-                    detail = loaded.detail
-                    submissions = loaded.submissions
-                } catch {
-                    errorText = error.localizedDescription
-                }
-                isLoading = false
+                await reloadActivity()
             }
+        }
+    }
+
+    private func reloadActivity() async {
+        isLoading = true
+        errorText = nil
+        do {
+            let loaded = try await lms.api.fetchActivityDetail(activityId: brief.id, brief: brief)
+            detail = loaded.detail
+            submissions = loaded.submissions
+            if loaded.detail.type == "homework", !loaded.detail.isClosed {
+                studentId = await lms.api.resolvedStudentId()
+            }
+            if !loaded.detail.inlineReplayVideos.isEmpty {
+                replayVideos = loaded.detail.inlineReplayVideos
+            } else if let rc = loaded.detail.replayCode, !rc.isEmpty {
+                isLoadingVideos = true
+                replayVideos = (try? await lms.api.fetchReplayVideos(activityId: loaded.detail.id, replayCode: rc)) ?? []
+                isLoadingVideos = false
+            }
+        } catch {
+            errorText = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func downloadAndPreview(_ upload: LmsUploadItem, marked: Bool) async {
+        if marked { downloadingMarkedId = upload.id } else { downloadingUploadId = upload.id }
+        downloadError = nil
+        defer {
+            if marked { downloadingMarkedId = nil } else { downloadingUploadId = nil }
+        }
+        do {
+            let localURL = try await lms.api.downloadUploadFile(upload: upload, preferMarked: marked)
+            previewFile = PreviewableLocalFile(url: localURL, title: upload.name)
+        } catch {
+            downloadError = error.localizedDescription
         }
     }
 }
