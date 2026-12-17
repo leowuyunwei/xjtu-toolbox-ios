@@ -362,7 +362,7 @@ struct CourseDetailSheet: View {
                         Button {
                             Task {
                                 isSyncingLms = true
-                                await lms.refresh(force: false)
+                                await lms.refreshAll()
                                 isSyncingLms = false
                             }
                         } label: {
