@@ -250,9 +250,11 @@ final class DzpzTranscriptAPI {
         }
         _ = try? await session.data(for: retryReq)
 
-        return delegate.lastLoginIdWeaver
-            ?? cookieJar.allCookies().first(where: { $0.name == "loginidweaver" })?.value.nilIfBlank
-            ?? await fetchUserIdFromOSInfo()
+        if let found = delegate.lastLoginIdWeaver
+            ?? cookieJar.allCookies().first(where: { $0.name == "loginidweaver" })?.value.nilIfBlank {
+            return found
+        }
+        return await fetchUserIdFromOSInfo()
     }
 
     private func fetchUserIdFromOSInfo() async -> String? {
