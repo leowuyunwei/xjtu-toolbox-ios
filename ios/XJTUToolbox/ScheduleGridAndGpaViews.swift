@@ -422,6 +422,34 @@ struct CourseDetailSheet: View {
                     }
                     .buttonStyle(.plain)
 
+                    NavigationLink {
+                        StudyArchiveView(archiveStore: store.studyArchive, initialQuery: cleanedTextbookQuery)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.title3)
+                                .foregroundStyle(Color.white)
+                                .frame(width: 42, height: 42)
+                                .background(Color.campusTeal, in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("查找复习资料与历年卷")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Color.campusInk)
+                                Text("在学辅资料库检索「\(cleanedTextbookQuery)」")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.campusMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                        .padding(15)
+                        .campusCard()
+                    }
+                    .buttonStyle(.plain)
+
                     if !matchingChanges.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("相关调停补课记录")

@@ -697,6 +697,7 @@ final class CampusStore: ObservableObject {
     let textbook = CampusTextbookStore()
     let venue = CampusVenueStore()
     let schoolCourse = CampusSchoolCourseStore()
+    let studyArchive = StudyArchiveStore()
 
     var gpa: Double {
         Self.calculateGPA(for: grades)
