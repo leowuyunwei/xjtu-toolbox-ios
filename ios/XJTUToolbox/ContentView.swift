@@ -805,6 +805,7 @@ struct ToolsView: View {
                     HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
                     HomeServiceLink(title: "成绩与 GPA", subtitle: "成绩单与绩点均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
                     HomeServiceLink(title: "电子成绩单", subtitle: "官方签章 PDF 下载", icon: "doc.richtext.fill", color: Color.campusPurple, destination: TranscriptGeneratorView(transcriptStore: store.transcript))
+                    HomeServiceLink(title: "课程考勤", subtitle: "出勤统计·流水·请假", icon: "checkmark.seal.fill", color: Color.campusTeal, destination: CampusAttendanceView(attendanceStore: store.attendance))
                     HomeServiceLink(title: "学生评教", subtitle: "QMS 一键评教与撤回", icon: "star.bubble.fill", color: Color.campusBlue, destination: CourseEvaluationView(evalStore: store.evaluation))
                     HomeServiceLink(title: "教师主页", subtitle: "学院师资与研究方向", icon: "person.text.rectangle.fill", color: Color.campusTeal, destination: FacultySearchView(facultyStore: store.faculty))
                 }
@@ -1006,7 +1007,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.9"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.10"
     }
 }
 
