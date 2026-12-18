@@ -816,6 +816,7 @@ struct ToolsView: View {
 
                 LazyVGrid(columns: columns, spacing: 13) {
                     HomeServiceLink(title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
+                    HomeServiceLink(title: "体育场馆", subtitle: "余位查询·订场·订单", icon: "sportscourt.fill", color: Color.campusGreen, destination: CampusVenueView(venueStore: store.venue))
                     HomeServiceLink(title: "校园卡", subtitle: "余额·流水·付款码", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
                     HomeServiceLink(title: "校园消息", subtitle: "一网通办待办与通知", icon: "bell.badge.fill", color: Color.campusPurple, destination: CampusInboxView(inboxStore: store.inbox))
                     HomeServiceLink(title: "校园活动", subtitle: "智慧社区报名与签到", icon: "sparkles.rectangle.stack.fill", color: Color.campusGreen, destination: CampusActivitiesView(activityStore: store.activities))
@@ -1009,7 +1010,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.12"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.13"
     }
 }
 

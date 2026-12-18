@@ -529,9 +529,11 @@ final class CampusTextbookStore: ObservableObject {
 
 struct CampusTextbookView: View {
     @ObservedObject var textbookStore: CampusTextbookStore
+    var initialQuery: String? = nil
     @EnvironmentObject private var store: CampusStore
     @State private var selectedBook: TextbookItem?
     @State private var showPortalWeb = false
+    @State private var didApplyInitialQuery = false
 
     private var courseSuggestions: [String] {
         var seen = Set<String>()
@@ -635,6 +637,12 @@ struct CampusTextbookView: View {
         }
         .sheet(isPresented: $showPortalWeb) {
             SharedSessionWebSheet(url: CampusTextbookAPI.portalURL, title: "交大教材中心")
+        }
+        .task {
+            if !didApplyInitialQuery, let preset = initialQuery?.nilIfBlank {
+                didApplyInitialQuery = true
+                await textbookStore.search(keyword: preset)
+            }
         }
     }
 

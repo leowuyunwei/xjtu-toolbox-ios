@@ -221,6 +221,7 @@ struct CourseDetailSheet: View {
     let course: Course
     let scheduleChanges: [ScheduleChangeEvent]
     @ObservedObject var lms: LmsStore
+    @EnvironmentObject private var store: CampusStore
     @Environment(\.dismiss) private var dismiss
     @State private var isSyncingLms = false
 
@@ -258,6 +259,14 @@ struct CourseDetailSheet: View {
             .replacingOccurrences(of: #"（[^）]*）"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)
         return stripped.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var cleanedTextbookQuery: String {
+        let stripped = course.name
+            .replacingOccurrences(of: #"（[^）]*）"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? course.name : stripped
     }
 
     var body: some View {
@@ -384,6 +393,34 @@ struct CourseDetailSheet: View {
                         .buttonStyle(.plain)
                         .disabled(isSyncingLms)
                     }
+
+                    NavigationLink {
+                        CampusTextbookView(textbookStore: store.textbook, initialQuery: cleanedTextbookQuery)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "books.vertical.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color.white)
+                                .frame(width: 42, height: 42)
+                                .background(Color.campusOrange, in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("查找本课程电子教材")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Color.campusInk)
+                                Text("在交大教材教参库检索「\(cleanedTextbookQuery)」")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.campusMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                        .padding(15)
+                        .campusCard()
+                    }
+                    .buttonStyle(.plain)
 
                     if !matchingChanges.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
