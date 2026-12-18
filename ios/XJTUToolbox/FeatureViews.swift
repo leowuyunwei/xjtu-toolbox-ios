@@ -192,6 +192,11 @@ struct GradeView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 12) {
+                    NavigationLink(destination: TranscriptGeneratorView(transcriptStore: store.transcript)) {
+                        Image(systemName: "doc.richtext")
+                    }
+                    .accessibilityLabel("电子成绩单")
+
                     Menu {
                         ForEach(GradeSortOption.allCases) { option in
                             Button {
