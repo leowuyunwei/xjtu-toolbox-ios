@@ -1388,7 +1388,7 @@ struct DegreeAuditView: View {
                                 Text(c.name)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(Color.campusInk)
-                                Text([c.code.nilIfBlank, c.term.nilIfBlank, c.score.nilIfBlank].compactMap { $0 }.joined(separator: " · "))
+                                Text([c.code.nilIfBlank, c.term?.nilIfBlank, c.score?.nilIfBlank].compactMap { $0 }.joined(separator: " · "))
                                     .font(.caption2)
                                     .foregroundStyle(Color.campusMuted)
                             }
@@ -1594,13 +1594,7 @@ private struct DegreeGroupCard: View {
                                     Text(c.name)
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(Color.campusInk)
-                                    let detail = [
-                                        c.code.nilIfBlank,
-                                        c.score.nilIfBlank.map { "成绩 \($0)" },
-                                        c.term.nilIfBlank ?? c.plannedTerm.nilIfBlank.map { "计划 \($0)" }
-                                    ]
-                                    .compactMap { $0 }
-                                    .joined(separator: " · ")
+                                    let detail = courseDetailText(c)
                                     if !detail.isEmpty {
                                         Text(detail)
                                             .font(.caption2)
@@ -1632,6 +1626,14 @@ private struct DegreeGroupCard: View {
         }
         .padding(14)
         .campusCard()
+    }
+
+    private func courseDetailText(_ c: DegreeCourseItem) -> String {
+        let scorePart = c.score?.nilIfBlank.map { "成绩 \($0)" }
+        let termPart = c.term?.nilIfBlank ?? c.plannedTerm?.nilIfBlank.map { "计划 \($0)" }
+        return [c.code.nilIfBlank, scorePart, termPart]
+            .compactMap { $0 }
+            .joined(separator: " · ")
     }
 
     private func fmt(_ v: Double) -> String {
@@ -1674,6 +1676,14 @@ private struct ComparedPlanSheet: View {
                 }
             }
         }
+    }
+
+    private func courseDetailText(_ c: DegreeCourseItem) -> String {
+        let scorePart = c.score?.nilIfBlank.map { "成绩 \($0)" }
+        let termPart = c.term?.nilIfBlank ?? c.plannedTerm?.nilIfBlank.map { "计划 \($0)" }
+        return [c.code.nilIfBlank, scorePart, termPart]
+            .compactMap { $0 }
+            .joined(separator: " · ")
     }
 
     private func fmt(_ v: Double) -> String {
