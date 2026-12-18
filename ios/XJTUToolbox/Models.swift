@@ -694,6 +694,7 @@ final class CampusStore: ObservableObject {
     let transcript = DzTranscriptStore()
     let attendance = CampusAttendanceStore()
     let degree = DegreeAuditStore()
+    let textbook = CampusTextbookStore()
 
     var gpa: Double {
         Self.calculateGPA(for: grades)
@@ -791,6 +792,9 @@ final class CampusStore: ObservableObject {
             await self?.api.attemptSilentCasRenewal() ?? false
         }
         degree.onAttemptSilentCasRenewal = { [weak self] in
+            await self?.api.attemptSilentCasRenewal() ?? false
+        }
+        textbook.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
         }
 
@@ -1011,6 +1015,7 @@ final class CampusStore: ObservableObject {
         transcript.resetForLogout()
         attendance.resetForLogout()
         degree.resetForLogout()
+        textbook.resetForLogout()
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
         courses = []
         grades = []
