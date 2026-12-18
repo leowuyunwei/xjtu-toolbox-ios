@@ -800,6 +800,7 @@ struct ToolsView: View {
                 LazyVGrid(columns: columns, spacing: 13) {
                     HomeServiceLink(title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, destination: AgendaView())
                     HomeServiceLink(title: "我的课表", subtitle: "全学期周次浏览", icon: "calendar", color: Color.campusBlue, destination: ScheduleView())
+                    HomeServiceLink(title: "全校课表", subtitle: "全校开课与蹭课检索", icon: "text.magnifyingglass", color: Color.campusBlue, destination: SchoolCourseSearchView(courseStore: store.schoolCourse))
                     HomeServiceLink(title: "思源学堂", subtitle: "待交作业与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
                     HomeServiceLink(title: "空闲教室", subtitle: "按校区与节次查找", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
                     HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
@@ -1010,7 +1011,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.13"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.14"
     }
 }
 
