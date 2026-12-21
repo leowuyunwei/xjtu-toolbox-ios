@@ -826,6 +826,7 @@ struct ToolsView: View {
                     HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
                     HomeServiceLink(title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, destination: CampusBusView(busStore: store.bus))
                     HomeServiceLink(title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, destination: CampusYellowPageView(store: store.yellowPage))
+                    HomeServiceLink(title: "电脑扫码登录", subtitle: "扫码授权网页统一认证", icon: "qrcode.viewfinder", color: Color.campusBlue, destination: CampusQrLoginView())
                     HomeServiceLink(title: "WebVPN 工具", subtitle: "校外访问转换", icon: "network.badge.shield.half.filled", color: Color.campusPurple, destination: WebVPNToolView())
                 }
 
@@ -877,6 +878,10 @@ struct ProfileView: View {
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: LibraryView(library: store.library)) {
                         ProfileRow(icon: "chair.lounge.fill", title: "图书馆选座", detail: "支持兴庆 / 雁塔 / 创新港预约、换座与签到", showsChevron: true)
+                    }
+                    Divider().padding(.leading, 56)
+                    NavigationLink(destination: CampusQrLoginView()) {
+                        ProfileRow(icon: "qrcode.viewfinder", title: "电脑扫码登录", detail: "扫描电脑端统一身份认证二维码一键登录", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: WebVPNToolView()) {
@@ -979,7 +984,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.16"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.17"
     }
 }
 
