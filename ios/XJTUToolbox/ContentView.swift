@@ -854,59 +854,21 @@ struct ProfileView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                VStack(spacing: 12) {
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 66))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(Color.white, Color.campusBlue)
-                    Text(store.isAuthenticated ? "校园账号已登录" : "尚未登录校园账号")
-                        .font(.title2.bold())
-                        .foregroundStyle(Color.campusInk)
-                    if let acct = store.savedAccountName, !acct.isEmpty {
-                        Text(store.hasAutoReloginEnabled ? "\(acct) · 长期登录已开启" : acct)
-                            .font(.subheadline)
-                            .foregroundStyle(Color.campusMuted)
-                    } else {
-                        Text(store.isAuthenticated ? "西安交通大学统一身份认证" : "登录后同步你的校园数据")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.campusMuted)
-                    }
-                    HStack(spacing: 10) {
-                        Button { store.loginRequest = .jwxt } label: {
-                            Label(store.isAuthenticated ? "切换或重登" : "登录校园账号", systemImage: "person.badge.key.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.white)
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 12)
-                                .background(Color.campusBlue, in: Capsule())
-                        }
-                        if store.isAuthenticated || store.savedAccountName != nil {
-                            Button { showLogoutConfirm = true } label: {
-                                Text("退出登录")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.campusPink)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 12)
-                                    .background(Color.campusPink.opacity(0.10), in: Capsule())
-                            }
-                        }
-                    }
-                    Button { store.loginRequest = .campusCard } label: {
-                        Label(store.isCardPortalConnected ? "继续查看校园卡" : "打开校园卡", systemImage: "creditcard")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.campusBlue)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 12)
-                            .background(Color.campusBlue.opacity(0.08), in: Capsule())
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 28)
-                .campusCard()
+                StudentProfileHeaderCard(profileStore: store.profile, showLogoutConfirm: $showLogoutConfirm)
 
                 AppearanceSettingsCard()
 
                 VStack(spacing: 0) {
+                    NavigationLink(destination: CampusStudentArchiveDetailView(profileStore: store.profile)) {
+                        let summary = store.profile.profile?.affiliationSummary ?? ""
+                        ProfileRow(
+                            icon: "person.text.rectangle.fill",
+                            title: "学籍档案与辅导员",
+                            detail: summary.isEmpty ? "查看书院、学院、班级与导师联系方式" : summary,
+                            showsChevron: true
+                        )
+                    }
+                    Divider().padding(.leading, 56)
                     ProfileRow(icon: "calendar", title: "教务信息", detail: store.isAuthenticated ? "已同步课表、成绩与考试" : "尚未登录")
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: LmsView(lms: store.lms)) {
@@ -936,6 +898,11 @@ struct ProfileView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("我的")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if store.isAuthenticated {
+                await store.profile.load(force: false, silent: true)
+            }
+        }
         .alert("退出登录", isPresented: $showLogoutConfirm) {
             Button("取消", role: .cancel) {}
             Button("退出并清除登录信息", role: .destructive) {
@@ -1012,7 +979,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.15"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.16"
     }
 }
 
