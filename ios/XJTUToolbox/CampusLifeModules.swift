@@ -743,3 +743,125 @@ struct ScheduleExtrasSheet: View {
         }
     }
 }
+
+// MARK: - Statutory Holiday Calendar (`HolidayApi.kt`)
+
+@MainActor
+final class CampusHolidayStore: ObservableObject {
+    @Published private(set) var holidays: [String: String] = [:]
+
+    private let mapKey = "xjtu.holidays.map.v1"
+    private let fetchedAtKey = "xjtu.holidays.fetchedAt.v1"
+    private let ttlSeconds: TimeInterval = 7 * 86400
+    private var isLoading = false
+
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = ExamCountdown.campusCalendar
+        f.timeZone = ExamCountdown.campusCalendar.timeZone
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 15
+        return URLSession(configuration: cfg)
+    }()
+
+    init() {
+        if let saved = UserDefaults.standard.dictionary(forKey: mapKey) as? [String: String] {
+            holidays = saved
+        }
+    }
+
+    func holidayName(for date: Date) -> String? {
+        holidays[CampusStore.campusDateString(from: date)]
+    }
+
+    func loadIfNeeded(force: Bool = false) async {
+        guard !isLoading else { return }
+        let fetchedAt = UserDefaults.standard.double(forKey: fetchedAtKey)
+        if !force, !holidays.isEmpty, Date().timeIntervalSince1970 - fetchedAt < ttlSeconds {
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+
+        var result: [String: String] = [:]
+        if let primary = try? await fetchPrimary() {
+            result = primary
+        }
+        if result.isEmpty, let fallback = try? await fetchFallback() {
+            result = fallback
+        }
+        guard !result.isEmpty else { return }
+
+        holidays = result
+        UserDefaults.standard.set(result, forKey: mapKey)
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: fetchedAtKey)
+    }
+
+    private func fetchPrimary() async throws -> [String: String] {
+        guard let url = URL(string: "https://www.shuyz.com/githubfiles/china-holiday-calender/master/holidayAPI.json") else {
+            return [:]
+        }
+        let (data, response) = try await session.data(from: url)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let years = root["Years"] as? [String: Any] else {
+            return [:]
+        }
+
+        let cal = ExamCountdown.campusCalendar
+        var map: [String: String] = [:]
+        for (_, value) in years {
+            guard let list = value as? [[String: Any]] else { continue }
+            for ev in list {
+                guard let rawName = ev["Name"] as? String,
+                      let startStr = ev["StartDate"] as? String,
+                      let endStr = ev["EndDate"] as? String,
+                      let startDate = Self.dayFormatter.date(from: startStr),
+                      let endDate = Self.dayFormatter.date(from: endStr) else {
+                    continue
+                }
+                let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                var curr = startDate
+                var guardCount = 0
+                while curr <= endDate && guardCount < 40 {
+                    map[Self.dayFormatter.string(from: curr)] = name
+                    guard let next = cal.date(byAdding: .day, value: 1, to: curr) else { break }
+                    curr = next
+                    guardCount += 1
+                }
+            }
+        }
+        return map
+    }
+
+    private func fetchFallback() async throws -> [String: String] {
+        let currentYear = ExamCountdown.campusCalendar.component(.year, from: Date())
+        var map: [String: String] = [:]
+        for year in [currentYear, currentYear + 1] {
+            guard let url = URL(string: "https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/\(year).json"),
+                  let (data, response) = try? await session.data(from: url),
+                  let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let days = root["days"] as? [[String: Any]] else {
+                continue
+            }
+            for item in days {
+                let isOffDay = (item["isOffDay"] as? Bool) ?? false
+                guard isOffDay, let dateStr = item["date"] as? String else { continue }
+                let rawName = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                map[dateStr] = rawName.isEmpty ? "节假日" : rawName
+            }
+        }
+        return map
+    }
+}

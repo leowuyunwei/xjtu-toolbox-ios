@@ -1395,13 +1395,17 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         return result
     }
 
-    static func campusDate(_ text: String) -> Date? {
+    private static let campusDayParser: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.date(from: text)
+        return formatter
+    }()
+
+    static func campusDate(_ text: String) -> Date? {
+        campusDayParser.date(from: text)
     }
 
     private func nestedObjects(_ root: [String: Any], keys: [String]) -> [[String: Any]] {

@@ -627,10 +627,39 @@ struct ScheduleView: View {
                     InlineMessage(text: exportError, icon: "exclamationmark.triangle.fill")
                 }
 
-                HStack {
+                HStack(spacing: 10) {
                     Text(viewMode == 0 ? "第 \(effectiveWeek) 周 · 周课表" : "第 \(effectiveWeek) 周 · 星期\(weekdays[weekday - 1])")
                         .font(.title3.bold())
                         .foregroundStyle(Color.campusInk)
+                    if store.totalWeeks > 1 {
+                        HStack(spacing: 6) {
+                            Button {
+                                selectedWeek = max(1, effectiveWeek - 1)
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(effectiveWeek > 1 ? Color.campusBlue : Color.campusMuted.opacity(0.5))
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.campusSurface, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(effectiveWeek <= 1)
+                            .accessibilityLabel("上一周")
+
+                            Button {
+                                selectedWeek = min(max(1, store.totalWeeks), effectiveWeek + 1)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(effectiveWeek < max(1, store.totalWeeks) ? Color.campusBlue : Color.campusMuted.opacity(0.5))
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.campusSurface, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(effectiveWeek >= max(1, store.totalWeeks))
+                            .accessibilityLabel("下一周")
+                        }
+                    }
                     Spacer()
                     Button {
                         Task { await store.refreshFromUserAction() }
@@ -660,7 +689,21 @@ struct ScheduleView: View {
                             courses: weekCourses,
                             week: effectiveWeek,
                             termMonday: store.termMondayDate(),
+                            holidays: store.holidays.holidays,
                             onSelectCourse: { selectedCourse = $0 }
+                        )
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 36)
+                                .onEnded { value in
+                                    let dx = value.translation.width
+                                    let dy = value.translation.height
+                                    guard abs(dx) > 55, abs(dx) > abs(dy) * 1.8, store.totalWeeks > 1 else { return }
+                                    if dx < 0 {
+                                        selectedWeek = min(max(1, store.totalWeeks), effectiveWeek + 1)
+                                    } else {
+                                        selectedWeek = max(1, effectiveWeek - 1)
+                                    }
+                                }
                         )
                     }
                 } else if dayCourses.isEmpty {
@@ -686,6 +729,9 @@ struct ScheduleView: View {
             if selectedWeek == nil, let cw = store.currentWeek, cw > 0 {
                 selectedWeek = cw
             }
+        }
+        .task {
+            await store.holidays.loadIfNeeded()
         }
         .onChange(of: store.currentWeek) { _, newWeek in
             if selectedWeek == nil, let nw = newWeek, nw > 0 {
@@ -786,57 +832,137 @@ struct HomeLibraryActiveCard: View {
 
 struct ToolsView: View {
     @EnvironmentObject private var store: CampusStore
+    @State private var searchText = ""
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
 
+    private enum ToolSection: String, CaseIterable, Identifiable {
+        case academic = "学业与教务"
+        case life = "校园生活与服务"
+        case wellness = "心栖一隅 · 情绪舒缓"
+
+        var id: String { rawValue }
+
+        var subtitle: String {
+            switch self {
+            case .academic: return "课表·成绩·考试·资料·评教"
+            case .life: return "选座·场馆·校车·扫码·活动"
+            case .wellness: return "照顾好学习之外的心情与休息"
+            }
+        }
+    }
+
+    private enum ToolDestination: Hashable {
+        case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, transcript, attendance, degree, textbook, studyArchive, evaluation, faculty
+        case library, venue, card, inbox, activities, fitness, calendar, bus, yellowPage, qrLogin, webvpn
+        case breathing, moodJournal, mindfulFocus, comfortNote
+    }
+
+    private struct ToolEntry: Identifiable {
+        var id: ToolDestination { destination }
+        let section: ToolSection
+        let title: String
+        let subtitle: String
+        let icon: String
+        let color: Color
+        let keywords: String
+        let destination: ToolDestination
+    }
+
+    private static let catalog: [ToolEntry] = [
+        ToolEntry(section: .academic, title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, keywords: "agenda todo 事件 安排", destination: .agenda),
+        ToolEntry(section: .academic, title: "我的课表", subtitle: "全学期周次浏览", icon: "calendar", color: Color.campusBlue, keywords: "timetable course 周课表", destination: .schedule),
+        ToolEntry(section: .academic, title: "全校课表", subtitle: "全校开课与蹭课检索", icon: "text.magnifyingglass", color: Color.campusBlue, keywords: "通识 公选 蹭课 教室 教师", destination: .schoolCourse),
+        ToolEntry(section: .academic, title: "思源学堂", subtitle: "待交作业与课程公告", icon: "book.pages.fill", color: Color.campusTeal, keywords: "lms ddl 作业 课件 回放", destination: .lms),
+        ToolEntry(section: .academic, title: "空闲教室", subtitle: "按校区与节次查找", icon: "building.2.fill", color: Color.campusBlue, keywords: "自习 空教室", destination: .emptyRoom),
+        ToolEntry(section: .academic, title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, keywords: "exam 考场", destination: .exams),
+        ToolEntry(section: .academic, title: "成绩与 GPA", subtitle: "成绩单与绩点均分", icon: "graduationcap.fill", color: Color.campusPurple, keywords: "score gpa 绩点 模拟", destination: .grades),
+        ToolEntry(section: .academic, title: "电子成绩单", subtitle: "官方签章 PDF 下载", icon: "doc.richtext.fill", color: Color.campusPurple, keywords: "pdf 签章 证明", destination: .transcript),
+        ToolEntry(section: .academic, title: "课程考勤", subtitle: "出勤统计·流水·请假", icon: "checkmark.seal.fill", color: Color.campusTeal, keywords: "kq 签到 请假 出勤", destination: .attendance),
+        ToolEntry(section: .academic, title: "培养方案", subtitle: "毕业学分与进度核查", icon: "checklist.checked", color: Color.campusPurple, keywords: "毕业 学分 方案 转专业", destination: .degree),
+        ToolEntry(section: .academic, title: "教材教参", subtitle: "课程电子教材检索阅读", icon: "books.vertical.fill", color: Color.campusOrange, keywords: "书 电子书 图书馆 课本", destination: .textbook),
+        ToolEntry(section: .academic, title: "学辅资料库", subtitle: "历年真题与课程复习资料", icon: "folder.fill", color: Color.campusTeal, keywords: "zyxf 仲英 试卷 真题 笔记", destination: .studyArchive),
+        ToolEntry(section: .academic, title: "学生评教", subtitle: "QMS 一键评教与撤回", icon: "star.bubble.fill", color: Color.campusBlue, keywords: "qms 评价 问卷", destination: .evaluation),
+        ToolEntry(section: .academic, title: "教师主页", subtitle: "学院师资与研究方向", icon: "person.text.rectangle.fill", color: Color.campusTeal, keywords: "导师 老师 教授", destination: .faculty),
+
+        ToolEntry(section: .life, title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: Color.campusGreen, keywords: "seat 座位 预约 扫码", destination: .library),
+        ToolEntry(section: .life, title: "体育场馆", subtitle: "余位查询·订场·订单", icon: "sportscourt.fill", color: Color.campusGreen, keywords: "羽毛球 乒乓球 篮球 网球 预约", destination: .venue),
+        ToolEntry(section: .life, title: "校园卡", subtitle: "余额·流水·付款码", icon: "creditcard.fill", color: Color.campusOrange, keywords: "一卡通 饭卡 食堂 付款", destination: .card),
+        ToolEntry(section: .life, title: "校园消息", subtitle: "一网通办待办与通知", icon: "bell.badge.fill", color: Color.campusPurple, keywords: "ywtb 通知 待办 预约", destination: .inbox),
+        ToolEntry(section: .life, title: "校园活动", subtitle: "智慧社区报名与签到", icon: "sparkles.rectangle.stack.fill", color: Color.campusGreen, keywords: "报名 签到 积分 证明", destination: .activities),
+        ToolEntry(section: .life, title: "体测成绩", subtitle: "年度体质健康明细", icon: "figure.run", color: Color.campusGreen, keywords: "体测 体育 成绩", destination: .fitness),
+        ToolEntry(section: .life, title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, keywords: "放假 作息 时间表", destination: .calendar),
+        ToolEntry(section: .life, title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, keywords: "班车 创新港 兴庆 雁塔", destination: .bus),
+        ToolEntry(section: .life, title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, keywords: "电话 部门 办公", destination: .yellowPage),
+        ToolEntry(section: .life, title: "电脑扫码登录", subtitle: "扫码授权网页统一认证", icon: "qrcode.viewfinder", color: Color.campusBlue, keywords: "cas 二维码 授权 网页", destination: .qrLogin),
+        ToolEntry(section: .life, title: "WebVPN 工具", subtitle: "校外访问转换", icon: "network.badge.shield.half.filled", color: Color.campusPurple, keywords: "vpn 校外 转换", destination: .webvpn),
+
+        ToolEntry(section: .wellness, title: "慢呼吸减压", subtitle: "4-7-8 / 盒式呼吸引导", icon: "wind", color: Color.campusSage, keywords: "呼吸 放松 焦虑", destination: .breathing),
+        ToolEntry(section: .wellness, title: "情绪树洞", subtitle: "烦恼放飞与心情微记", icon: "paperplane.fill", color: Color.campusWarm, keywords: "心情 日记 树洞", destination: .moodJournal),
+        ToolEntry(section: .wellness, title: "白噪音与小憩", subtitle: "雨声海浪与远眺计时", icon: "headphones", color: Color.campusTeal, keywords: "专注 睡眠 雨声 番茄", destination: .mindfulFocus),
+        ToolEntry(section: .wellness, title: "交大解忧签", subtitle: "校园暖心寄语收藏", icon: "sparkles", color: Color.campusPink, keywords: "鼓励 签文 温暖", destination: .comfortNote)
+    ]
+
+    private func entries(in section: ToolSection) -> [ToolEntry] {
+        let kw = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return Self.catalog.filter { entry in
+            guard entry.section == section else { return false }
+            if kw.isEmpty { return true }
+            return entry.title.lowercased().contains(kw)
+                || entry.subtitle.lowercased().contains(kw)
+                || entry.keywords.lowercased().contains(kw)
+        }
+    }
+
     var body: some View {
+        let hasAnyMatch = ToolSection.allCases.contains { !entries(in: $0).isEmpty }
+
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("学习与生活").font(.subheadline).foregroundStyle(Color.campusMuted)
                     Text("校园工具箱").font(.largeTitle.bold()).foregroundStyle(Color.campusInk)
                 }
-                SectionTitle(title: "学业与教务", subtitle: "课表·成绩·考试·评教")
 
-                LazyVGrid(columns: columns, spacing: 13) {
-                    HomeServiceLink(title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, destination: AgendaView())
-                    HomeServiceLink(title: "我的课表", subtitle: "全学期周次浏览", icon: "calendar", color: Color.campusBlue, destination: ScheduleView())
-                    HomeServiceLink(title: "全校课表", subtitle: "全校开课与蹭课检索", icon: "text.magnifyingglass", color: Color.campusBlue, destination: SchoolCourseSearchView(courseStore: store.schoolCourse))
-                    HomeServiceLink(title: "思源学堂", subtitle: "待交作业与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
-                    HomeServiceLink(title: "空闲教室", subtitle: "按校区与节次查找", icon: "building.2.fill", color: Color.campusBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
-                    HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
-                    HomeServiceLink(title: "成绩与 GPA", subtitle: "成绩单与绩点均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
-                    HomeServiceLink(title: "电子成绩单", subtitle: "官方签章 PDF 下载", icon: "doc.richtext.fill", color: Color.campusPurple, destination: TranscriptGeneratorView(transcriptStore: store.transcript))
-                    HomeServiceLink(title: "课程考勤", subtitle: "出勤统计·流水·请假", icon: "checkmark.seal.fill", color: Color.campusTeal, destination: CampusAttendanceView(attendanceStore: store.attendance))
-                    HomeServiceLink(title: "培养方案", subtitle: "毕业学分与进度核查", icon: "checklist.checked", color: Color.campusPurple, destination: DegreeAuditView(degreeStore: store.degree))
-                    HomeServiceLink(title: "教材教参", subtitle: "课程电子教材检索阅读", icon: "books.vertical.fill", color: Color.campusOrange, destination: CampusTextbookView(textbookStore: store.textbook))
-                    HomeServiceLink(title: "学辅资料库", subtitle: "历年真题与课程复习资料", icon: "folder.fill", color: Color.campusTeal, destination: StudyArchiveView(archiveStore: store.studyArchive))
-                    HomeServiceLink(title: "学生评教", subtitle: "QMS 一键评教与撤回", icon: "star.bubble.fill", color: Color.campusBlue, destination: CourseEvaluationView(evalStore: store.evaluation))
-                    HomeServiceLink(title: "教师主页", subtitle: "学院师资与研究方向", icon: "person.text.rectangle.fill", color: Color.campusTeal, destination: FacultySearchView(facultyStore: store.faculty))
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(Color.campusMuted)
+                    TextField("搜索校园工具，如 成绩单、场馆、资料、扫码…", text: $searchText)
+                        .textFieldStyle(.plain)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .campusCard()
 
-                SectionTitle(title: "校园生活与服务", subtitle: "选座·校车·消息·活动·体测")
-
-                LazyVGrid(columns: columns, spacing: 13) {
-                    HomeServiceLink(title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
-                    HomeServiceLink(title: "体育场馆", subtitle: "余位查询·订场·订单", icon: "sportscourt.fill", color: Color.campusGreen, destination: CampusVenueView(venueStore: store.venue))
-                    HomeServiceLink(title: "校园卡", subtitle: "余额·流水·付款码", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
-                    HomeServiceLink(title: "校园消息", subtitle: "一网通办待办与通知", icon: "bell.badge.fill", color: Color.campusPurple, destination: CampusInboxView(inboxStore: store.inbox))
-                    HomeServiceLink(title: "校园活动", subtitle: "智慧社区报名与签到", icon: "sparkles.rectangle.stack.fill", color: Color.campusGreen, destination: CampusActivitiesView(activityStore: store.activities))
-                    HomeServiceLink(title: "体测成绩", subtitle: "年度体质健康明细", icon: "figure.run", color: Color.campusGreen, destination: FitnessScoreView(fitnessStore: store.fitness))
-                    HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
-                    HomeServiceLink(title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, destination: CampusBusView(busStore: store.bus))
-                    HomeServiceLink(title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, destination: CampusYellowPageView(store: store.yellowPage))
-                    HomeServiceLink(title: "电脑扫码登录", subtitle: "扫码授权网页统一认证", icon: "qrcode.viewfinder", color: Color.campusBlue, destination: CampusQrLoginView())
-                    HomeServiceLink(title: "WebVPN 工具", subtitle: "校外访问转换", icon: "network.badge.shield.half.filled", color: Color.campusPurple, destination: WebVPNToolView())
-                }
-
-                SectionTitle(title: "心栖一隅 · 情绪舒缓", subtitle: "照顾好学习之外的心情与休息")
-
-                LazyVGrid(columns: columns, spacing: 13) {
-                    HomeServiceLink(title: "慢呼吸减压", subtitle: "4-7-8 / 盒式呼吸引导", icon: "wind", color: Color.campusSage, destination: BreathingSpaceView())
-                    HomeServiceLink(title: "情绪树洞", subtitle: "烦恼放飞与心情微记", icon: "paperplane.fill", color: Color.campusWarm, destination: MoodJournalView())
-                    HomeServiceLink(title: "白噪音与小憩", subtitle: "雨声海浪与远眺计时", icon: "headphones", color: Color.campusTeal, destination: MindfulFocusView())
-                    HomeServiceLink(title: "交大解忧签", subtitle: "校园暖心寄语收藏", icon: "sparkles", color: Color.campusPink, destination: CampusComfortNoteView())
+                if !hasAnyMatch {
+                    EmptyState(
+                        icon: "magnifyingglass",
+                        title: "未找到匹配的校园工具",
+                        detail: "请尝试搜索「课表」「成绩」「场馆」「资料」「扫码」等关键词。"
+                    )
+                } else {
+                    ForEach(ToolSection.allCases) { section in
+                        let sectionItems = entries(in: section)
+                        if !sectionItems.isEmpty {
+                            SectionTitle(title: section.rawValue, subtitle: section.subtitle)
+                            LazyVGrid(columns: columns, spacing: 13) {
+                                ForEach(sectionItems) { item in
+                                    NavigationLink(destination: destinationView(for: item.destination)) {
+                                        toolCardLabel(item)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             .padding(20)
@@ -844,6 +970,64 @@ struct ToolsView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("工具")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func toolCardLabel(_ item: ToolEntry) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: item.icon)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(item.color)
+                .frame(width: 38, height: 38)
+                .background(item.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.campusInk)
+                    .lineLimit(1)
+                Text(item.subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(Color.campusMuted)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .campusCard()
+    }
+
+    @ViewBuilder
+    private func destinationView(for dest: ToolDestination) -> some View {
+        switch dest {
+        case .agenda: AgendaView()
+        case .schedule: ScheduleView()
+        case .schoolCourse: SchoolCourseSearchView(courseStore: store.schoolCourse)
+        case .lms: LmsView(lms: store.lms)
+        case .emptyRoom: EmptyClassroomView(roomStore: store.emptyRoom)
+        case .exams: ExamScheduleView()
+        case .grades: GradeView()
+        case .transcript: TranscriptGeneratorView(transcriptStore: store.transcript)
+        case .attendance: CampusAttendanceView(attendanceStore: store.attendance)
+        case .degree: DegreeAuditView(degreeStore: store.degree)
+        case .textbook: CampusTextbookView(textbookStore: store.textbook)
+        case .studyArchive: StudyArchiveView(archiveStore: store.studyArchive)
+        case .evaluation: CourseEvaluationView(evalStore: store.evaluation)
+        case .faculty: FacultySearchView(facultyStore: store.faculty)
+        case .library: LibraryView(library: store.library)
+        case .venue: CampusVenueView(venueStore: store.venue)
+        case .card: CampusCardView()
+        case .inbox: CampusInboxView(inboxStore: store.inbox)
+        case .activities: CampusActivitiesView(activityStore: store.activities)
+        case .fitness: FitnessScoreView(fitnessStore: store.fitness)
+        case .calendar: SchoolCalendarView(calendarStore: store.calendar)
+        case .bus: CampusBusView(busStore: store.bus)
+        case .yellowPage: CampusYellowPageView(store: store.yellowPage)
+        case .qrLogin: CampusQrLoginView()
+        case .webvpn: WebVPNToolView()
+        case .breathing: BreathingSpaceView()
+        case .moodJournal: MoodJournalView()
+        case .mindfulFocus: MindfulFocusView()
+        case .comfortNote: CampusComfortNoteView()
+        }
     }
 }
 
@@ -984,7 +1168,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.17"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.18"
     }
 }
 
@@ -1033,7 +1217,7 @@ struct AboutView: View {
                     Text("关于应用")
                         .font(.headline)
                         .foregroundStyle(Color.campusInk)
-                    Text("陪伴交大日常的校园助手，整合课表日程、成绩分项与绩点模拟、图书馆选座、空闲教室、思源学堂、评教体测、校园消息活动与情绪舒缓空间。")
+                    Text("陪伴交大日常的校园助手，整合课表日程与节假日、全校开课与培养方案、电子成绩单、课程考勤、教材与学辅资料库、成绩分项与绩点模拟、图书馆选座与体育场馆、思源学堂、校园卡与电脑扫码登录、评教体测、校园消息活动及情绪舒缓空间。")
                         .font(.subheadline)
                         .foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)

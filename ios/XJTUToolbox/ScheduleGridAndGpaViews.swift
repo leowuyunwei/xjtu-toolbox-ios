@@ -8,6 +8,7 @@ struct WeeklyScheduleGridView: View {
     let courses: [Course]
     let week: Int
     let termMonday: Date?
+    var holidays: [String: String] = [:]
     let onSelectCourse: (Course) -> Void
 
     private let weekdayNames = ["一", "二", "三", "四", "五", "六", "日"]
@@ -91,19 +92,32 @@ struct WeeklyScheduleGridView: View {
                 ForEach(0..<7, id: \.self) { idx in
                     let dt = dates[idx]
                     let isToday = dt.map { cal.isDate($0, inSameDayAs: .now) } ?? false
+                    let holidayName = dt.flatMap { holidays[CampusStore.campusDateString(from: $0)] }
+                    let compactHoliday = holidayName.map { $0.replacingOccurrences(of: "节", with: "") }
                     VStack(spacing: 2) {
                         Text("周\(weekdayNames[idx])")
                             .font(.system(size: 11, weight: isToday ? .bold : .semibold))
-                            .foregroundStyle(isToday ? Color.campusBlue : Color.campusInk)
+                            .foregroundStyle(isToday ? Color.campusBlue : (holidayName != nil ? Color.campusOrange : Color.campusInk))
                         if let dt {
                             Text(Self.shortDayMonth(dt))
                                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                                 .foregroundStyle(isToday ? Color.campusBlue : Color.campusMuted)
                         }
+                        if let compactHoliday, !compactHoliday.isEmpty {
+                            Text(String(compactHoliday.prefix(3)))
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(Color.campusOrange)
+                                .lineLimit(1)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
-                    .background(isToday ? Color.campusBlue.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                    .background(
+                        isToday
+                            ? Color.campusBlue.opacity(0.10)
+                            : (holidayName != nil ? Color.campusOrange.opacity(0.08) : Color.clear),
+                        in: RoundedRectangle(cornerRadius: 8)
+                    )
                 }
             }
             .padding(.horizontal, 6)
@@ -192,6 +206,32 @@ struct WeeklyScheduleGridView: View {
                             .offset(x: x, y: y)
                         }
                     }
+
+                    // Live current-time indicator (only re-evaluates this thin overlay every 60s)
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        if let todayIdx = dates.firstIndex(where: { $0.map { cal.isDate($0, inSameDayAs: context.date) } ?? false }),
+                           let y = currentTimeIndicatorOffset(now: context.date, isSummer: isSummer) {
+                            let xToday = gutterWidth + CGFloat(todayIdx) * colWidth
+                            ZStack(alignment: .leading) {
+                                Rectangle()
+                                    .fill(Color.campusPink.opacity(0.22))
+                                    .frame(width: max(0, geo.size.width - gutterWidth), height: 1)
+                                    .offset(x: gutterWidth, y: 0)
+
+                                Rectangle()
+                                    .fill(Color.campusPink)
+                                    .frame(width: colWidth, height: 2)
+                                    .offset(x: xToday, y: 0)
+
+                                Circle()
+                                    .fill(Color.campusPink)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: xToday - 3, y: 0)
+                            }
+                            .offset(y: y)
+                            .allowsHitTesting(false)
+                        }
+                    }
                 }
                 .frame(width: geo.size.width, height: totalHeight, alignment: .topLeading)
             }
@@ -200,6 +240,30 @@ struct WeeklyScheduleGridView: View {
             .padding(.bottom, 8)
         }
         .campusCard()
+    }
+
+    private func currentTimeIndicatorOffset(now: Date, isSummer: Bool) -> CGFloat? {
+        let cal = ExamCountdown.campusCalendar
+        let comps = cal.dateComponents([.hour, .minute], from: now)
+        let nowMinutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        guard let first = XjtuBellTime.slot(for: 1, summer: isSummer),
+              let last = XjtuBellTime.slot(for: sectionCount, summer: isSummer),
+              nowMinutes >= first.startMinuteOfDay,
+              nowMinutes <= last.endMinuteOfDay else {
+            return nil
+        }
+        for sec in 1...sectionCount {
+            guard let slot = XjtuBellTime.slot(for: sec, summer: isSummer) else { continue }
+            if nowMinutes >= slot.startMinuteOfDay && nowMinutes <= slot.endMinuteOfDay {
+                let duration = max(1, slot.endMinuteOfDay - slot.startMinuteOfDay)
+                let progress = CGFloat(nowMinutes - slot.startMinuteOfDay) / CGFloat(duration)
+                return (CGFloat(sec - 1) + progress) * rowHeight
+            }
+            if nowMinutes < slot.startMinuteOfDay {
+                return CGFloat(sec - 1) * rowHeight
+            }
+        }
+        return nil
     }
 
     private static let shortDateFormatter: DateFormatter = {

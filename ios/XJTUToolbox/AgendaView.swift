@@ -55,7 +55,10 @@ struct AgendaView: View {
             .padding(20)
         }
         .refreshable { await store.refreshFromUserAction() }
-        .task { await store.refreshExamsIfNeeded() }
+        .task {
+            await store.refreshExamsIfNeeded()
+            await store.holidays.loadIfNeeded()
+        }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("我的日程")
         .navigationBarTitleDisplayMode(.inline)
@@ -146,6 +149,7 @@ struct AgendaView: View {
             }
         }
         let weekLabel = store.teachingWeek(for: selectedDate).map { "第 \($0) 周" } ?? "非授课周"
+        let holidayName = store.holidays.holidayName(for: selectedDate)
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
@@ -153,9 +157,19 @@ struct AgendaView: View {
                     Text(Self.fullDateLabel(selectedDate))
                         .font(.title3.bold())
                         .foregroundStyle(Color.white)
-                    Text("\(weekLabel) · 课程 \(courseCount) · 考试 \(examCount) · 自建 \(customCount)")
-                        .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.86))
+                    HStack(spacing: 6) {
+                        Text("\(weekLabel) · 课程 \(courseCount) · 考试 \(examCount) · 自建 \(customCount)")
+                            .font(.caption)
+                            .foregroundStyle(Color.white.opacity(0.86))
+                        if let holidayName {
+                            Label(holidayName, systemImage: "sparkles")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.22), in: Capsule())
+                        }
+                    }
                 }
                 Spacer(minLength: 8)
                 DatePicker(
@@ -250,14 +264,22 @@ struct AgendaView: View {
                     let isToday = (dayKey == todayKey)
                     let indicators = store.agendaIndicators(on: day)
                     let dayNum = campusCal.component(.day, from: day)
+                    let isHoliday = store.holidays.holidayName(for: day) != nil
 
                     Button {
                         selectedDate = day
                     } label: {
                         VStack(spacing: 5) {
-                            Text(weekdayShort[idx % 7])
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.campusMuted)
+                            HStack(spacing: 2) {
+                                Text(weekdayShort[idx % 7])
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(isSelected ? Color.white.opacity(0.9) : (isHoliday ? Color.campusOrange : Color.campusMuted))
+                                if isHoliday {
+                                    Text("休")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(isSelected ? Color.white : Color.campusOrange)
+                                }
+                            }
                             Text("\(dayNum)")
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(isSelected ? Color.white : (isToday ? Color.campusBlue : Color.campusInk))

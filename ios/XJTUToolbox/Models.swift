@@ -699,6 +699,7 @@ final class CampusStore: ObservableObject {
     let schoolCourse = CampusSchoolCourseStore()
     let studyArchive = StudyArchiveStore()
     let profile = CampusProfileStore()
+    let holidays = CampusHolidayStore()
 
     var gpa: Double {
         Self.calculateGPA(for: grades)
@@ -1317,13 +1318,17 @@ final class CampusStore: ObservableObject {
         saveCustomEvents()
     }
 
-    static func campusDateString(from date: Date) -> String {
+    private static let campusDayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = ExamCountdown.campusCalendar
         formatter.timeZone = ExamCountdown.campusCalendar.timeZone
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    static func campusDateString(from date: Date) -> String {
+        campusDayFormatter.string(from: date)
     }
 
     func termMondayDate() -> Date? {
