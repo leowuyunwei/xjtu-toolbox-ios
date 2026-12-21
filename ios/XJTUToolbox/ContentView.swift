@@ -214,7 +214,7 @@ struct HomeView: View {
                 Text(Date.now.formatted(.dateTime.month(.wide).day().weekday(.wide)))
                     .font(.subheadline)
                     .foregroundStyle(Color.campusMuted)
-                Text("帮小仙")
+                Text("仙小帮")
                     .font(.system(size: 27, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.campusInk)
                 HStack(spacing: 6) {
@@ -1073,7 +1073,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于帮小仙", detail: "v\(AppMetadata.shortVersion)", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于仙小帮", detail: "v\(AppMetadata.shortVersion)", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -1168,7 +1168,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.18"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.21"
     }
 }
 
@@ -1196,7 +1196,7 @@ struct AboutView: View {
                         .frame(width: 84, height: 84)
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
-                    Text("帮小仙")
+                    Text("仙小帮")
                         .font(.title2.bold())
                         .foregroundStyle(Color.campusInk)
                     Text("西安交通大学校园助手")
