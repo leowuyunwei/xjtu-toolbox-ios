@@ -208,6 +208,7 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
         cachedDirectCampusCodes = []
         cachedDirectBuildingCodes = []
         hasLoadedJwxtPage = false
+        CasAuthClient.resetWebVpnCache()
     }
 
     private func resetSubAppCaches() {
@@ -1335,8 +1336,17 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
     static func isCancellationError(_ error: Error) -> Bool {
         if error is CancellationError { return true }
         if (error as? URLError)?.code == .cancelled { return true }
-        let nsError = error as NSError
-        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+        if (error as NSError).code == NSURLErrorCancelled { return true }
+        if case CampusAPIError.service(let message) = error {
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lowered = trimmed.lowercased()
+            if trimmed == "已取消" || trimmed.hasSuffix("：已取消") || trimmed.hasSuffix(": 已取消")
+                || lowered == "cancelled" || lowered == "canceled"
+                || lowered.hasSuffix(": cancelled") || lowered.hasSuffix(": canceled") {
+                return true
+            }
+        }
+        return false
     }
 
     private func performNativeHTTP(_ request: URLRequest, expectJSON: Bool, allowWebKit: Bool = true) async throws -> Data {
@@ -1462,7 +1472,11 @@ enum SessionCookieVault {
 
     static func isCampusDomain(_ rawDomain: String) -> Bool {
         let clean = rawDomain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return clean == "xjtu.edu.cn" || clean.hasSuffix(".xjtu.edu.cn")
+        return clean == "xjtu.edu.cn"
+            || clean.hasSuffix(".xjtu.edu.cn")
+            || clean == "202.117.17.144"
+            || clean == "chaoxing.com"
+            || clean.hasSuffix(".chaoxing.com")
     }
 
     static func cookieKey(_ cookie: HTTPCookie) -> String {

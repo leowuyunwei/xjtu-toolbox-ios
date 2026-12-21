@@ -53,7 +53,7 @@ struct ExamScheduleView: View {
             }
             .padding(20)
         }
-        .refreshable { await store.refreshFromUserAction() }
+        .safeRefreshable { await store.refreshFromUserAction() }
         .task { await store.refreshExamsIfNeeded() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("考试安排")
@@ -249,10 +249,8 @@ struct EmptyClassroomView: View {
             }
             .padding(20)
         }
-        .refreshable {
-            await Task { @MainActor in
-                await reloadRooms(for: roomStore.mode, force: true)
-            }.value
+        .safeRefreshable {
+            await reloadRooms(for: roomStore.mode, force: true)
         }
         .task {
             if roomStore.cdnRooms.isEmpty && roomStore.mode == .cdn {
@@ -660,10 +658,8 @@ struct LmsView: View {
             }
             .padding(20)
         }
-        .refreshable {
-            await Task { @MainActor in
-                await lms.refreshAll()
-            }.value
+        .safeRefreshable {
+            await lms.refreshAll()
         }
         .task {
             if !lms.isAuthenticated {
@@ -945,10 +941,8 @@ struct LmsCourseDetailView: View {
                 .ignoresSafeArea()
         }
         .task { await loadCourseData() }
-        .refreshable {
-            await Task { @MainActor in
-                await loadCourseData()
-            }.value
+        .safeRefreshable {
+            await loadCourseData()
         }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle(courseTitle)
@@ -962,6 +956,8 @@ struct LmsCourseDetailView: View {
         do {
             let localURL = try await lms.api.downloadUploadFile(upload: upload)
             previewFile = PreviewableLocalFile(url: localURL, title: upload.name)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             downloadError = error.localizedDescription
         }
@@ -984,6 +980,8 @@ struct LmsCourseDetailView: View {
                 didApplyInitialHighlight = true
                 selectedActivity = target
             }
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorText = error.localizedDescription
         }
@@ -1329,6 +1327,8 @@ private struct LmsActivityDetailSheet: View {
                 replayVideos = (try? await lms.api.fetchReplayVideos(activityId: loaded.detail.id, replayCode: rc)) ?? []
                 isLoadingVideos = false
             }
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorText = error.localizedDescription
         }
@@ -1344,6 +1344,8 @@ private struct LmsActivityDetailSheet: View {
         do {
             let localURL = try await lms.api.downloadUploadFile(upload: upload, preferMarked: marked)
             previewFile = PreviewableLocalFile(url: localURL, title: upload.name)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             downloadError = error.localizedDescription
         }
@@ -1455,10 +1457,8 @@ struct SchoolCalendarView: View {
             BellScheduleSheet()
         }
         .task { await calendarStore.loadIfNeeded(force: false) }
-        .refreshable {
-            await Task { @MainActor in
-                await calendarStore.loadIfNeeded(force: true)
-            }.value
+        .safeRefreshable {
+            await calendarStore.loadIfNeeded(force: true)
         }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("校历与作息")

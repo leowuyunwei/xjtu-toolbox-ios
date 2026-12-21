@@ -90,7 +90,7 @@ struct CampusLoginSheet: View {
                 .shadow(color: Color.black.opacity(0.08), radius: 6, y: 3)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("登录岱宗盒子")
+                Text("登录帮小仙")
                     .font(.title3.bold())
                     .foregroundStyle(Color.campusInk)
                 Text("西安交通大学统一身份认证")

@@ -54,7 +54,7 @@ struct AgendaView: View {
             }
             .padding(20)
         }
-        .refreshable { await store.refreshFromUserAction() }
+        .safeRefreshable { await store.refreshFromUserAction() }
         .task {
             await store.refreshExamsIfNeeded()
             await store.holidays.loadIfNeeded()

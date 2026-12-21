@@ -1,4 +1,4 @@
-# 岱宗盒子 iOS
+# 帮小仙 iOS
 
 面向西安交通大学师生的原生 SwiftUI 校园助手，支持 **iOS 17 及以上系统**。本项目改编自 [西交工具箱 Android](https://github.com/yeliqin666/xjtu-toolbox-android)，按 **GPL-3.0** 协议开源发布（社区模块暂未接入）。
 

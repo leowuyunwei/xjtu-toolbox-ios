@@ -620,6 +620,8 @@ final class CampusSchoolCourseStore: ObservableObject {
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后检索全校课表。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -654,6 +656,8 @@ final class CampusSchoolCourseStore: ObservableObject {
             guard gen == searchGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后检索全校课表。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == searchGeneration else { return }
             errorMessage = error.localizedDescription
@@ -677,6 +681,8 @@ final class CampusSchoolCourseStore: ObservableObject {
             currentPage = nextPage
             totalSize = result.totalSize
             hasMore = nextPage * pageSize < result.totalSize && !result.courses.isEmpty
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == searchGeneration else { return }
             errorMessage = error.localizedDescription

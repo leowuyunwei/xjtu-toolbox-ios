@@ -525,6 +525,8 @@ final class CampusProfileStore: ObservableObject {
                 requiresLogin = true
                 errorMessage = "请先登录统一身份认证后查看学籍档案。"
             }
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             if !silent {
                 errorMessage = error.localizedDescription
@@ -770,7 +772,7 @@ struct CampusStudentArchiveDetailView: View {
                 .accessibilityLabel("刷新学籍档案")
             }
         }
-        .refreshable {
+        .safeRefreshable {
             await profileStore.load(force: true, silent: false)
         }
         .task {

@@ -126,15 +126,17 @@ private final class KqRedirectDelegate: NSObject, URLSessionDataDelegate {
     let cookieJar: CampusCookieJar
     private let lock = NSLock()
     private var intendedHost: String?
+    private var usingWebVPN = false
     private var capturedLandingURL: URL?
 
     init(cookieJar: CampusCookieJar) {
         self.cookieJar = cookieJar
     }
 
-    func prepare(intendedHost: String?) {
+    func prepare(intendedHost: String?, usingWebVPN: Bool = false) {
         lock.lock()
         self.intendedHost = intendedHost
+        self.usingWebVPN = usingWebVPN
         self.capturedLandingURL = nil
         lock.unlock()
     }
@@ -154,14 +156,33 @@ private final class KqRedirectDelegate: NSObject, URLSessionDataDelegate {
     ) {
         saveCookies(from: response)
         var next = request
+        let state = currentState()
         if let rawURL = next.url {
-            let normalized = Self.normalizeRedirect(url: rawURL, intendedHost: currentIntendedHost())
+            let normalized = Self.normalizeRedirect(
+                url: rawURL,
+                intendedHost: state.intendedHost,
+                usingWebVPN: state.usingWebVPN
+            )
             next.url = normalized
             lock.lock()
             capturedLandingURL = normalized
             lock.unlock()
+            if state.usingWebVPN {
+                if let ref = next.value(forHTTPHeaderField: "Referer"),
+                   !ref.isEmpty,
+                   !WebVPNCodec.isWebVpnURL(ref) {
+                    next.setValue(WebVPNCodec.toVpnURL(ref), forHTTPHeaderField: "Referer")
+                }
+                if let origin = next.value(forHTTPHeaderField: "Origin"),
+                   !origin.isEmpty,
+                   !WebVPNCodec.isWebVpnURL(origin) {
+                    next.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+                }
+            }
             if let header = cookieJar.cookieHeaderValue(for: normalized) {
                 next.setValue(header, forHTTPHeaderField: "Cookie")
+            } else {
+                next.setValue(nil, forHTTPHeaderField: "Cookie")
             }
         }
         completionHandler(next)
@@ -184,10 +205,10 @@ private final class KqRedirectDelegate: NSObject, URLSessionDataDelegate {
         completionHandler(.allow)
     }
 
-    private func currentIntendedHost() -> String? {
+    private func currentState() -> (intendedHost: String?, usingWebVPN: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        return intendedHost
+        return (intendedHost, usingWebVPN)
     }
 
     private func saveCookies(from http: HTTPURLResponse) {
@@ -199,15 +220,19 @@ private final class KqRedirectDelegate: NSObject, URLSessionDataDelegate {
         }
     }
 
-    private static func normalizeRedirect(url: URL, intendedHost: String?) -> URL {
+    private static func normalizeRedirect(url: URL, intendedHost: String?, usingWebVPN: Bool) -> URL {
         let legacyHost = "202.117.22.36"
         let fallbackHost = intendedHost ?? "kq.xjtu.edu.cn"
-        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        let plainString = WebVPNCodec.fromVpnURL(url.absoluteString) ?? url.absoluteString
+        let plainURL = URL(string: plainString) ?? url
+        guard var comps = URLComponents(url: plainURL, resolvingAgainstBaseURL: false) else { return url }
 
+        var mutatedLegacy = false
         if comps.host?.lowercased() == legacyHost {
             comps.scheme = "https"
             comps.host = fallbackHost
             comps.port = nil
+            mutatedLegacy = true
         }
 
         if let items = comps.queryItems,
@@ -219,9 +244,20 @@ private final class KqRedirectDelegate: NSObject, URLSessionDataDelegate {
                 .replacingOccurrences(of: "https://\(legacyHost)", with: "https://\(fallbackHost)")
                 .replacingOccurrences(of: "http://\(legacyHost)", with: "https://\(fallbackHost)")
             comps.queryItems = nextItems
+            mutatedLegacy = true
         }
 
-        return comps.url ?? url
+        let normalizedPlain = comps.url ?? plainURL
+        if usingWebVPN {
+            if !mutatedLegacy && url.host?.lowercased() == WebVPNCodec.institution {
+                return url
+            }
+            if normalizedPlain.host?.lowercased() != WebVPNCodec.institution,
+               let wrapped = URL(string: WebVPNCodec.toVpnURL(normalizedPlain.absoluteString)) {
+                return wrapped
+            }
+        }
+        return normalizedPlain
     }
 }
 
@@ -292,23 +328,46 @@ final class CampusAttendanceAPI {
         }
         await syncCookiesFromSystem()
 
-        do {
-            try await authenticateOnce()
-            persistCampusCookies()
-            return
-        } catch let err as URLError where !usingWebVPN && Self.shouldFallbackToWebVPN(err) {
-            usingWebVPN = true
-            try await authenticateOnce()
-            persistCampusCookies()
-            return
-        } catch CampusAPIError.loginRequired {
-            if await onAttemptSilentCasRenewal?() == true {
+        var didTryRenewal = false
+        var didSwitchWebVPN = false
+        while true {
+            if usingWebVPN {
+                _ = await CasAuthClient.ensureWebVpnGatewaySession(allowWebKit: true)
                 await syncCookiesFromSystem()
-                try await authenticateOnce()
-                persistCampusCookies()
-                return
             }
-            throw CampusAPIError.loginRequired
+            do {
+                try await authenticateOnce()
+                await persistCampusCookies()
+                return
+            } catch let err as URLError where !usingWebVPN && !didSwitchWebVPN && Self.shouldFallbackToWebVPN(err) {
+                didSwitchWebVPN = true
+                usingWebVPN = true
+                continue
+            } catch CampusAPIError.loginRequired where !didTryRenewal {
+                didTryRenewal = true
+                let renewed: Bool
+                if usingWebVPN {
+                    let entry = URL(string: "https://\(Self.portalHost)/sa/auth/cas/login/pc")!
+                    let vpnOk = await CasAuthClient.ensureWebVpnServiceSession(entryURL: entry, allowWebKit: true)
+                    if vpnOk {
+                        renewed = true
+                    } else {
+                        let casOk = (await onAttemptSilentCasRenewal?()) ?? false
+                        if casOk {
+                            renewed = await CasAuthClient.ensureWebVpnServiceSession(entryURL: entry, allowWebKit: true)
+                        } else {
+                            renewed = false
+                        }
+                    }
+                } else {
+                    renewed = (await onAttemptSilentCasRenewal?()) ?? false
+                }
+                if renewed {
+                    await syncCookiesFromSystem()
+                    continue
+                }
+                throw CampusAPIError.loginRequired
+            }
         }
     }
 
@@ -394,14 +453,16 @@ final class CampusAttendanceAPI {
         entryURL: String,
         intendedHost: String?
     ) async throws -> (loginRequestId: String, ticket: String, landingURL: URL)? {
-        delegate.prepare(intendedHost: intendedHost)
+        delegate.prepare(intendedHost: intendedHost ?? Self.portalHost, usingWebVPN: usingWebVPN)
         let targetString = usingWebVPN ? WebVPNCodec.toVpnURL(entryURL) : entryURL
         guard let url = URL(string: targetString) else {
             throw CampusAPIError.service("考勤入口地址无效")
         }
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
+        let timeout: TimeInterval = usingWebVPN ? 18 : 6
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(targetString, forHTTPHeaderField: "Referer")
         if let header = cookieJar.cookieHeaderValue(for: url) {
             req.setValue(header, forHTTPHeaderField: "Cookie")
         }
@@ -409,6 +470,11 @@ final class CampusAttendanceAPI {
         let (data, response) = try await session.data(for: req)
         let http = response as? HTTPURLResponse
         let landed = http?.url ?? delegate.lastLandingURL ?? url
+        if usingWebVPN && WebVPNCodec.isLoginLanding(landed) {
+            CasAuthClient.resetWebVpnCache()
+            return nil
+        }
+
         let unwrappedString = WebVPNCodec.fromVpnURL(landed.absoluteString) ?? landed.absoluteString
         let plainLanding = URL(string: unwrappedString) ?? landed
 
@@ -771,11 +837,17 @@ final class CampusAttendanceAPI {
             throw CampusAPIError.service("无效考勤请求地址")
         }
 
+        delegate.prepare(intendedHost: URL(string: baseURL)?.host ?? Self.portalHost, usingWebVPN: usingWebVPN)
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("WEB", forHTTPHeaderField: "X-System")
         req.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(usingWebVPN ? WebVPNCodec.toVpnURL("\(baseURL)/") : "\(baseURL)/", forHTTPHeaderField: "Referer")
+        if method.uppercased() != "GET" {
+            let plainOrigin = URL(string: baseURL).flatMap { "\($0.scheme ?? "https")://\($0.host ?? Self.portalHost)" } ?? "https://\(Self.portalHost)"
+            req.setValue(usingWebVPN ? WebVPNCodec.gatewayOrigin : plainOrigin, forHTTPHeaderField: "Origin")
+        }
         if includeToken, let token = authToken, !token.isEmpty {
             req.setValue(token, forHTTPHeaderField: "X-Business-Token")
         }
@@ -790,6 +862,11 @@ final class CampusAttendanceAPI {
         let (data, response) = try await session.data(for: req)
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 200
+        let finalURL = http?.url ?? url
+        if usingWebVPN && WebVPNCodec.isLoginLanding(finalURL) {
+            CasAuthClient.resetWebVpnCache()
+            throw CampusAPIError.loginRequired
+        }
 
         if status == 401 || status == 403 {
             throw CampusAPIError.loginRequired
@@ -799,7 +876,7 @@ final class CampusAttendanceAPI {
         }
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if text.hasPrefix("<") && (text.contains("login.xjtu.edu.cn") || text.contains("统一身份认证")) {
+            if text.hasPrefix("<") && (text.contains("login.xjtu.edu.cn") || text.contains("id=\"fm1\"") || text.contains("统一身份认证")) {
                 throw CampusAPIError.loginRequired
             }
             throw CampusAPIError.service("考勤接口响应格式异常（HTTP \(status)）")
@@ -817,10 +894,18 @@ final class CampusAttendanceAPI {
         cookieJar.setCookies(SessionCookieVault.promoteSessionCookies(wkCookies))
     }
 
-    private func persistCampusCookies() {
-        let all = cookieJar.allCookies().filter { $0.domain.lowercased().contains("xjtu.edu.cn") }
+    private func persistCampusCookies() async {
+        let all = cookieJar.allCookies().filter { SessionCookieVault.isCampusDomain($0.domain) }
         guard !all.isEmpty else { return }
-        SessionCookieVault.save(SessionCookieVault.promoteSessionCookies(all))
+        let promoted = SessionCookieVault.promoteSessionCookies(all)
+        SessionCookieVault.save(promoted)
+        let wkStore = WKWebsiteDataStore.default().httpCookieStore
+        for cookie in promoted where cookie.domain.lowercased().contains("kq.xjtu.edu.cn")
+            || cookie.domain.lowercased().contains("webvpn.xjtu.edu.cn") {
+            await withCheckedContinuation { continuation in
+                wkStore.setCookie(cookie) { continuation.resume() }
+            }
+        }
     }
 
     private static func shouldFallbackToWebVPN(_ err: URLError) -> Bool {
@@ -1061,6 +1146,8 @@ final class CampusAttendanceStore: ObservableObject {
             guard gen == loadGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看课程考勤。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == loadGeneration else { return }
             usingWebVPN = api.usingWebVPN
@@ -1086,6 +1173,8 @@ final class CampusAttendanceStore: ObservableObject {
             guard gen == loadGeneration else { return }
             requiresLogin = true
             errorMessage = "考勤会话已过期，请重新认证。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
@@ -1102,6 +1191,8 @@ final class CampusAttendanceStore: ObservableObject {
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             requiresLogin = true
             errorMessage = "请先登录后查看刷卡记录。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1117,6 +1208,8 @@ final class CampusAttendanceStore: ObservableObject {
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             requiresLogin = true
             errorMessage = "请先登录后查看请假记录。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1131,6 +1224,8 @@ final class CampusAttendanceStore: ObservableObject {
             try await api.withdrawLeave(leaveId: item.id, reason: reason)
             infoMessage = "已撤回请假申请"
             await loadLeaves()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1145,6 +1240,8 @@ final class CampusAttendanceStore: ObservableObject {
             try await api.cancelLeave(leaveId: item.id)
             infoMessage = "已完成销假提交"
             await loadLeaves()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1264,7 +1361,7 @@ struct CampusAttendanceView: View {
             }
             .padding(20)
         }
-        .refreshable {
+        .safeRefreshable {
             await refreshActiveTab()
         }
         .background(Color.campusCanvas.ignoresSafeArea())

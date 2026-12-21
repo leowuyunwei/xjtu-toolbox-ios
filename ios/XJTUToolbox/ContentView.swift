@@ -203,7 +203,7 @@ struct HomeView: View {
                 onDelete: nil
             )
         }
-        .refreshable { await store.refreshFromUserAction() }
+        .safeRefreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -214,7 +214,7 @@ struct HomeView: View {
                 Text(Date.now.formatted(.dateTime.month(.wide).day().weekday(.wide)))
                     .font(.subheadline)
                     .foregroundStyle(Color.campusMuted)
-                Text("岱宗盒子")
+                Text("帮小仙")
                     .font(.system(size: 27, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.campusInk)
                 HStack(spacing: 6) {
@@ -738,7 +738,7 @@ struct ScheduleView: View {
                 selectedWeek = nw
             }
         }
-        .refreshable { await store.refreshFromUserAction() }
+        .safeRefreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("课表")
         .navigationBarTitleDisplayMode(.inline)
@@ -1073,7 +1073,7 @@ struct ProfileView: View {
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
-                        ProfileRow(icon: "info.circle.fill", title: "关于岱宗盒子", detail: "v\(AppMetadata.shortVersion)", showsChevron: true)
+                        ProfileRow(icon: "info.circle.fill", title: "关于帮小仙", detail: "v\(AppMetadata.shortVersion)", showsChevron: true)
                     }
                 }
                 .campusCard()
@@ -1196,7 +1196,7 @@ struct AboutView: View {
                         .frame(width: 84, height: 84)
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
-                    Text("岱宗盒子")
+                    Text("帮小仙")
                         .font(.title2.bold())
                         .foregroundStyle(Color.campusInk)
                     Text("西安交通大学校园助手")

@@ -1258,6 +1258,8 @@ final class CampusStore: ObservableObject {
             exams = ExamCountdown.sorted(fetched)
             examStatusMessage = nil
             saveCachedSnapshot()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             examStatusMessage = "考试安排同步失败：\(error.localizedDescription)"
         }

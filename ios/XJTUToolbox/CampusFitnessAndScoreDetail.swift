@@ -680,6 +680,8 @@ final class FitnessStore: ObservableObject {
             guard gen == generation else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看体测成绩。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == generation else { return }
             errorMessage = error.localizedDescription
@@ -698,6 +700,8 @@ final class FitnessStore: ObservableObject {
             let fetched = try await api.fetchScore(yearNum: yearNum)
             guard gen == generation else { return }
             score = fetched
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == generation else { return }
             score = nil
@@ -776,10 +780,8 @@ struct FitnessScoreView: View {
             }
             .padding(20)
         }
-        .refreshable {
-            await Task { @MainActor in
-                await fitnessStore.load(force: true)
-            }.value
+        .safeRefreshable {
+            await fitnessStore.load(force: true)
         }
         .task {
             await fitnessStore.load(force: false)
@@ -1230,6 +1232,8 @@ final class JwappScoreStore: ObservableObject {
             }
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             detailsByGradeId[grade.id] = .failed("移动教务会话暂未就绪，请刷新后重试。")
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             detailsByGradeId[grade.id] = .failed(error.localizedDescription)
         }

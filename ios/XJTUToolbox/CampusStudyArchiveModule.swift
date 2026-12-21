@@ -466,6 +466,8 @@ final class StudyArchiveStore: ObservableObject {
             currentFolderId = folderId
             breadcrumbs = content.breadcrumbs
             entries = content.entries
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == requestGeneration else { return }
             errorMessage = error.localizedDescription
@@ -503,6 +505,8 @@ final class StudyArchiveStore: ObservableObject {
             guard gen == requestGeneration else { return }
             searchResults = res.entries
             searchTruncated = res.truncated
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == requestGeneration else { return }
             errorMessage = error.localizedDescription
@@ -530,6 +534,8 @@ final class StudyArchiveStore: ObservableObject {
             refreshCachedFiles()
             let size = Int64((try? localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? Int(entry.sizeBytes))
             return StudyArchiveLocalFile(fileId: entry.entryId, name: entry.name, url: localURL, sizeBytes: size)
+        } catch where CampusAPI.isCancellationError(error) {
+            return nil
         } catch {
             errorMessage = error.localizedDescription
             return nil
@@ -645,7 +651,7 @@ struct StudyArchiveView: View {
                 .accessibilityLabel("打开仲英学辅资料站网页")
             }
         }
-        .refreshable {
+        .safeRefreshable {
             if archiveStore.isSearchMode {
                 await archiveStore.search()
             } else {

@@ -185,7 +185,7 @@ struct GradeView: View {
             .padding(20)
         }
         .searchable(text: $searchText, prompt: "搜索课程名、课程号或类别")
-        .refreshable { await store.refreshFromUserAction() }
+        .safeRefreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("成绩与 GPA")
         .navigationBarTitleDisplayMode(.inline)
@@ -559,10 +559,8 @@ private struct CampusCardContentView: View {
             }
             .padding(20)
         }
-        .refreshable {
-            await Task { @MainActor in
-                await card.refresh()
-            }.value
+        .safeRefreshable {
+            await card.refresh()
         }
         .task {
             if store.isAuthenticated && (card.cardInfo == nil || card.transactions.isEmpty) {

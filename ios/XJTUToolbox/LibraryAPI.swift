@@ -257,6 +257,17 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         }
     }
 
+    private func restoreVaultCookiesToWebKit() async {
+        let saved = SessionCookieVault.load()
+        guard !saved.isEmpty else { return }
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        for cookie in saved {
+            await withCheckedContinuation { continuation in
+                store.setCookie(cookie) { continuation.resume() }
+            }
+        }
+    }
+
     func ensureLibraryPage(forceReload: Bool = false) async throws {
         if accessPreference == .direct {
             activeTransport = .direct
@@ -268,6 +279,17 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
 
         if !forceReload, isWebViewReadyForCurrentTransport() {
             return
+        }
+
+        await restoreVaultCookiesToWebKit()
+        if activeTransport == .webvpn {
+            let vpnReady = await CasAuthClient.ensureWebVpnServiceSession(
+                entryURL: URL(string: Self.seatHome)!,
+                allowWebKit: true
+            )
+            if vpnReady {
+                await restoreVaultCookiesToWebKit()
+            }
         }
 
         try await withCheckedThrowingContinuation { continuation in
@@ -290,8 +312,9 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
 
     private func armOverallTimeout() {
         overallTimeoutTask?.cancel()
+        let timeoutNanos: UInt64 = (activeTransport == .webvpn) ? 35_000_000_000 : 28_000_000_000
         overallTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 28_000_000_000)
+            try? await Task.sleep(nanoseconds: timeoutNanos)
             guard let self, !Task.isCancelled, self.isNavigating else { return }
             self.webView.stopLoading()
             self.finishNavigation(.failure(CampusAPIError.service("连接图书馆系统超时，请检查网络或切换接入模式后重试。")))
@@ -328,8 +351,17 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         didBridgeWebVPNCas = false
         didRetryEntry = false
         armOverallTimeout()
-        let request = URLRequest(url: entryURL(for: .webvpn), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18.0)
-        webView.load(request)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await CasAuthClient.ensureWebVpnServiceSession(
+                entryURL: URL(string: Self.seatHome)!,
+                allowWebKit: true
+            )
+            await self.restoreVaultCookiesToWebKit()
+            guard self.isNavigating, self.activeTransport == .webvpn else { return }
+            let request = URLRequest(url: self.entryURL(for: .webvpn), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18.0)
+            self.webView.load(request)
+        }
     }
 
     /// Intercepts direct CAS ticket callbacks to `rg.lib.xjtu.edu.cn` while in WebVPN mode and rewrites them
@@ -1278,10 +1310,31 @@ final class LibraryStore: ObservableObject {
         do {
             try await api.ensureLibraryPage(forceReload: force)
         } catch CampusAPIError.loginRequired {
-            if await onAttemptSilentCasRenewal?() == true {
+            let renewed: Bool
+            if api.activeTransport == .webvpn || api.prefersWebVPN {
+                let seatURL = URL(string: "\(LibraryPages.baseURL)/seat/")!
+                let vpnOk = await CasAuthClient.ensureWebVpnServiceSession(entryURL: seatURL, allowWebKit: true)
+                if vpnOk {
+                    renewed = true
+                } else {
+                    let casOk = (await onAttemptSilentCasRenewal?()) ?? false
+                    if casOk {
+                        renewed = await CasAuthClient.ensureWebVpnServiceSession(entryURL: seatURL, allowWebKit: true)
+                    } else {
+                        renewed = false
+                    }
+                }
+            } else {
+                renewed = (await onAttemptSilentCasRenewal?()) ?? false
+            }
+
+            if renewed {
                 api.invalidateSession(resetNetworkProbe: false)
                 do {
                     try await api.ensureLibraryPage(forceReload: true)
+                } catch where CampusAPI.isCancellationError(error) {
+                    isLoading = false
+                    return
                 } catch {
                     isLoading = false
                     requiresLogin = true
@@ -1294,6 +1347,9 @@ final class LibraryStore: ObservableObject {
                 errorMessage = "请先通过学校统一身份认证连接图书馆座位系统。"
                 return
             }
+        } catch where CampusAPI.isCancellationError(error) {
+            isLoading = false
+            return
         } catch {
             isLoading = false
             errorMessage = error.localizedDescription
@@ -1510,6 +1566,10 @@ final class LibraryStore: ObservableObject {
             requiresLogin = true
             isLoading = false
             errorMessage = "图书馆会话已过期，请重新登录。"
+        } catch where CampusAPI.isCancellationError(error) {
+            guard gen == floorGeneration else { return }
+            isLoading = false
+            return
         } catch {
             guard gen == floorGeneration else { return }
             floorAreas = []
@@ -1557,6 +1617,10 @@ final class LibraryStore: ObservableObject {
             seats = []
             isLoading = false
             errorMessage = "图书馆会话已过期，请重新登录。"
+        } catch where CampusAPI.isCancellationError(error) {
+            guard gen == seatGeneration else { return }
+            isLoading = false
+            return
         } catch {
             guard gen == seatGeneration else { return }
             seats = []
@@ -1617,6 +1681,10 @@ final class LibraryStore: ObservableObject {
             requiresLogin = true
             isPlanLoading = false
             planError = "图书馆会话已过期，请重新登录。"
+        } catch where CampusAPI.isCancellationError(error) {
+            guard gen == planGeneration else { return }
+            isPlanLoading = false
+            return
         } catch {
             guard gen == planGeneration else { return }
             planLayout = nil

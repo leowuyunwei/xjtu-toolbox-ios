@@ -995,6 +995,8 @@ final class DzTranscriptStore: ObservableObject {
             guard gen == loadGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后获取成绩单类型。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
@@ -1051,6 +1053,8 @@ final class DzTranscriptStore: ObservableObject {
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             requiresLogin = true
             errorMessage = "电子凭证会话已过期，请先完成统一身份认证。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1307,7 +1311,7 @@ struct TranscriptGeneratorView: View {
             }
             .padding(20)
         }
-        .refreshable { await transcriptStore.loadOptions(force: true) }
+        .safeRefreshable { await transcriptStore.loadOptions(force: true) }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("电子成绩单")
         .navigationBarTitleDisplayMode(.inline)

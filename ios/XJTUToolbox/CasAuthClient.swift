@@ -264,11 +264,27 @@ enum CampusCredentialVault {
 
 // MARK: - Redirect & Cookie Delegate for Native URLSession
 
-final class CampusRedirectDelegate: NSObject, URLSessionTaskDelegate {
+final class CampusRedirectDelegate: NSObject, URLSessionDataDelegate {
     let cookieJar: CampusCookieJar
+    private let lock = NSLock()
+    private var webVpnMode = false
+    private var keepDirectCasHost = false
 
     init(cookieJar: CampusCookieJar) {
         self.cookieJar = cookieJar
+    }
+
+    func setWebVpnMode(_ enabled: Bool, keepDirectCasHost: Bool = false) {
+        lock.lock()
+        self.webVpnMode = enabled
+        self.keepDirectCasHost = keepDirectCasHost
+        lock.unlock()
+    }
+
+    private func modeSnapshot() -> (webVpnMode: Bool, keepDirectCasHost: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (webVpnMode, keepDirectCasHost)
     }
 
     func urlSession(
@@ -282,8 +298,29 @@ final class CampusRedirectDelegate: NSObject, URLSessionTaskDelegate {
             cookieJar.store(from: response, for: responseURL)
         }
 
+        let mode = modeSnapshot()
         var nextRequest = request
         nextRequest.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+
+        if mode.webVpnMode, let rawURL = nextRequest.url {
+            let host = rawURL.host?.lowercased() ?? ""
+            let shouldKeepDirect = mode.keepDirectCasHost && host == "login.xjtu.edu.cn"
+            if !shouldKeepDirect && host != WebVPNCodec.institution,
+               let rewritten = URL(string: WebVPNCodec.toVpnURL(rawURL.absoluteString)) {
+                nextRequest.url = rewritten
+            }
+            if let ref = nextRequest.value(forHTTPHeaderField: "Referer"),
+               !ref.isEmpty,
+               !WebVPNCodec.isWebVpnURL(ref) {
+                nextRequest.setValue(WebVPNCodec.toVpnURL(ref), forHTTPHeaderField: "Referer")
+            }
+            if let origin = nextRequest.value(forHTTPHeaderField: "Origin"),
+               !origin.isEmpty,
+               !WebVPNCodec.isWebVpnURL(origin) {
+                nextRequest.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+            }
+        }
+
         if let nextURL = nextRequest.url {
             if let cookieHeader = cookieJar.cookieHeaderValue(for: nextURL) {
                 nextRequest.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
@@ -292,6 +329,18 @@ final class CampusRedirectDelegate: NSObject, URLSessionTaskDelegate {
             }
         }
         completionHandler(nextRequest)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let http = response as? HTTPURLResponse, let url = http.url {
+            cookieJar.store(from: http, for: url)
+        }
+        completionHandler(.allow)
     }
 }
 
@@ -505,11 +554,15 @@ final class CasAuthClient {
     private static let smsSendURL = URL(string: "https://login.xjtu.edu.cn/attest/api/guard/securephone/send")!
     private static let smsValidURL = URL(string: "https://login.xjtu.edu.cn/attest/api/guard/securephone/valid")!
     private static let casLoginURL = URL(string: "https://login.xjtu.edu.cn/cas/login")!
+    static let webVpnTicketCookieName = "wengine_vpn_ticketwebvpn_xjtu_edu_cn"
+    private static var lastWebVpnGatewayVerifiedAt: Date?
+    private static var inflightWebVpnGatewayTask: Task<Bool, Never>?
 
     private let cookieJar = CampusCookieJar()
     private let redirectDelegate: CampusRedirectDelegate
     private let session: URLSession
 
+    private var webVpnMode: Bool = false
     private var postURL: URL = CasAuthClient.casLoginURL
     private var executionInput: String = ""
     private var mfaEnabled: Bool = true
@@ -524,6 +577,38 @@ final class CasAuthClient {
     private var chooseAccountHTML: String?
     private var lastMfaState: String = ""
     private var lastMfaRequired: Bool = false
+
+    static func resetWebVpnCache() {
+        lastWebVpnGatewayVerifiedAt = nil
+        inflightWebVpnGatewayTask?.cancel()
+        inflightWebVpnGatewayTask = nil
+    }
+
+    static func isCasHost(_ url: URL) -> Bool {
+        if url.host?.lowercased() == "login.xjtu.edu.cn" { return true }
+        if let decoded = WebVPNCodec.fromVpnURL(url.absoluteString),
+           let decodedURL = URL(string: decoded),
+           decodedURL.host?.lowercased() == "login.xjtu.edu.cn" {
+            return true
+        }
+        return false
+    }
+
+    private func setWebVpnMode(_ enabled: Bool, keepDirectCasHost: Bool = false) {
+        webVpnMode = enabled
+        redirectDelegate.setWebVpnMode(enabled, keepDirectCasHost: keepDirectCasHost)
+    }
+
+    private func resolveCasURL(_ plain: URL) -> URL {
+        guard webVpnMode else { return plain }
+        return URL(string: WebVPNCodec.toVpnURL(plain.absoluteString)) ?? plain
+    }
+
+    private func hasWebVpnTicket() -> Bool {
+        cookieJar.allCookies().contains {
+            $0.name == Self.webVpnTicketCookieName && !$0.value.isEmpty
+        }
+    }
 
     var latestRsaPublicKey: String? { cachedRsaPublicKey }
 
@@ -609,6 +694,386 @@ final class CasAuthClient {
         case .requireMFA, .requireCaptcha, .requireAccountChoice:
             return false
         }
+    }
+
+    // MARK: - Shared WebVPN Gateway & Service Auth
+
+    /// Establishes a valid `webvpn.xjtu.edu.cn` gateway session (`wengine_vpn_ticketwebvpn_xjtu_edu_cn`).
+    /// Tries existing `TGC` SSO resume first; falls back to silent Keychain credential login if needed.
+    static func ensureWebVpnGatewaySession(force: Bool = false, allowWebKit: Bool = true) async -> Bool {
+        if !force,
+           let verifiedAt = lastWebVpnGatewayVerifiedAt,
+           Date().timeIntervalSince(verifiedAt) < 90,
+           SessionCookieVault.load().contains(where: { $0.name == webVpnTicketCookieName && !$0.value.isEmpty }) {
+            return true
+        }
+
+        if let existing = inflightWebVpnGatewayTask {
+            return await existing.value
+        }
+
+        let task = Task { @MainActor () -> Bool in
+            defer { inflightWebVpnGatewayTask = nil }
+            let client = CasAuthClient()
+            await client.syncCookiesFromSystem(allowWebKit: allowWebKit)
+
+            // Step A: Fast SSO resume via existing TGC or live gateway ticket.
+            client.setWebVpnMode(false)
+            if let resp = try? await client.performRequest(URLRequest(url: WebVPNCodec.loginURL)) {
+                let isGatewayReady = !WebVPNCodec.isLoginLanding(resp.url)
+                    && !Self.isCasHost(resp.url)
+                    && !CasLoginPages.isAuthFailureResponse(resp.body)
+                    && (client.hasWebVpnTicket() || WebVPNCodec.fromVpnURL(resp.url.absoluteString) != nil)
+                if isGatewayReady {
+                    await client.exportCookiesToSystem(allowWebKit: allowWebKit)
+                    lastWebVpnGatewayVerifiedAt = Date()
+                    return true
+                }
+            }
+
+            // Step B: Silent credential login using Keychain-stored credentials.
+            guard let saved = CampusCredentialVault.load(),
+                  saved.autoReloginEnabled,
+                  !saved.passwordInvalidated,
+                  !saved.username.isEmpty,
+                  !saved.password.isEmpty else {
+                return false
+            }
+
+            let directOk = await client.silentAuthenticate(
+                entryURL: WebVPNCodec.loginURL,
+                viaWebVPN: false,
+                isGatewayLogin: true,
+                saved: saved,
+                allowWebKit: allowWebKit
+            )
+            if directOk {
+                lastWebVpnGatewayVerifiedAt = Date()
+                return true
+            }
+
+            let proxiedOk = await client.silentAuthenticate(
+                entryURL: WebVPNCodec.loginURL,
+                viaWebVPN: true,
+                isGatewayLogin: true,
+                saved: saved,
+                allowWebKit: allowWebKit
+            )
+            if proxiedOk {
+                lastWebVpnGatewayVerifiedAt = Date()
+                return true
+            }
+            return false
+        }
+
+        inflightWebVpnGatewayTask = task
+        return await task.value
+    }
+
+    /// Establishes an authenticated WebVPN-proxied session for a campus target service (`entryURL`).
+    /// Solves the cookie-domain gap where `TGC` exists on `login.xjtu.edu.cn` but not yet on `webvpn.xjtu.edu.cn`.
+    static func ensureWebVpnServiceSession(entryURL: URL, allowWebKit: Bool = true) async -> Bool {
+        var gwOk = await ensureWebVpnGatewaySession(allowWebKit: allowWebKit)
+        if !gwOk {
+            gwOk = await ensureWebVpnGatewaySession(force: true, allowWebKit: allowWebKit)
+        }
+        guard gwOk else { return false }
+
+        let client = CasAuthClient()
+        await client.syncCookiesFromSystem(allowWebKit: allowWebKit)
+        client.setWebVpnMode(true)
+
+        var targetURL = URL(string: WebVPNCodec.toVpnURL(entryURL.absoluteString)) ?? entryURL
+        var resp: (status: Int, url: URL, body: String)?
+        resp = try? await client.performRequest(URLRequest(url: targetURL))
+
+        // If gateway bounced back to bare /login landing, refresh gateway once and retry.
+        if let first = resp, WebVPNCodec.isLoginLanding(first.url) {
+            lastWebVpnGatewayVerifiedAt = nil
+            guard await ensureWebVpnGatewaySession(force: true, allowWebKit: allowWebKit) else {
+                return false
+            }
+            await client.syncCookiesFromSystem(allowWebKit: allowWebKit)
+            client.setWebVpnMode(true)
+            targetURL = URL(string: WebVPNCodec.toVpnURL(entryURL.absoluteString)) ?? entryURL
+            resp = try? await client.performRequest(URLRequest(url: targetURL))
+        }
+
+        if let current = resp {
+            let atTarget = !WebVPNCodec.isLoginLanding(current.url)
+                && !Self.isCasHost(current.url)
+                && !CasLoginPages.isAuthFailureResponse(current.body)
+                && current.status < 400
+            if atTarget {
+                await client.exportCookiesToSystem(allowWebKit: allowWebKit)
+                return true
+            }
+
+            // Tier 1: Direct TGC ticket bridge (works even without saved password, e.g. QR login).
+            if Self.isCasHost(current.url),
+               let decoded = WebVPNCodec.fromVpnURL(current.url.absoluteString),
+               let directCasURL = URL(string: decoded),
+               directCasURL.host?.lowercased() == "login.xjtu.edu.cn",
+               client.cookieJar.cookies(for: directCasURL).contains(where: { $0.name == "TGC" }) {
+                let bridgeClient = CasAuthClient()
+                await bridgeClient.syncCookiesFromSystem(allowWebKit: allowWebKit)
+                bridgeClient.setWebVpnMode(true, keepDirectCasHost: true)
+                var bridgeReq = URLRequest(url: directCasURL)
+                bridgeReq.cachePolicy = .reloadIgnoringLocalCacheData
+                bridgeReq.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+                if let header = bridgeClient.cookieJar.cookieHeaderValue(for: directCasURL) {
+                    bridgeReq.setValue(header, forHTTPHeaderField: "Cookie")
+                }
+                if let (data, response) = try? await bridgeClient.session.data(for: bridgeReq),
+                   let http = response as? HTTPURLResponse {
+                    let landed = http.url ?? directCasURL
+                    bridgeClient.cookieJar.store(from: http, for: landed)
+                    let body = String(data: data, encoding: .utf8) ?? ""
+                    let bridgeOK = !WebVPNCodec.isLoginLanding(landed)
+                        && !Self.isCasHost(landed)
+                        && !CasLoginPages.isAuthFailureResponse(body)
+                        && http.statusCode < 400
+                    if bridgeOK {
+                        await bridgeClient.exportCookiesToSystem(allowWebKit: allowWebKit)
+                        return true
+                    }
+                }
+            }
+        }
+
+        // Tier 2: Silent WebVPN-proxied CAS credential login using Keychain credentials.
+        guard let saved = CampusCredentialVault.load(),
+              saved.autoReloginEnabled,
+              !saved.passwordInvalidated,
+              !saved.username.isEmpty,
+              !saved.password.isEmpty else {
+            return false
+        }
+
+        let authClient = CasAuthClient()
+        await authClient.syncCookiesFromSystem(allowWebKit: allowWebKit)
+        return await authClient.silentAuthenticate(
+            entryURL: entryURL,
+            viaWebVPN: true,
+            isGatewayLogin: false,
+            saved: saved,
+            allowWebKit: allowWebKit
+        )
+    }
+
+    private func silentAuthenticate(
+        entryURL: URL,
+        viaWebVPN: Bool,
+        isGatewayLogin: Bool,
+        saved: SavedCampusAccount,
+        allowWebKit: Bool
+    ) async -> Bool {
+        setWebVpnMode(viaWebVPN)
+        username = saved.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        rawPassword = saved.password
+        preferredAccountType = saved.accountType
+        fpVisitorId = CampusCredentialVault.stableFpVisitorId(for: username)
+        cachedRsaPublicKey = CampusCredentialVault.validCachedRsaPublicKey(from: saved)
+        usedCachedRsaKey = false
+        chooseAccountHTML = nil
+        failCount = 0
+        lastMfaState = ""
+        lastMfaRequired = false
+
+        let requestURL = viaWebVPN ? (URL(string: WebVPNCodec.toVpnURL(entryURL.absoluteString)) ?? entryURL) : entryURL
+        guard let entry = try? await performRequest(URLRequest(url: requestURL)) else {
+            return false
+        }
+
+        if isGatewayLogin {
+            let gatewayOK = !WebVPNCodec.isLoginLanding(entry.url)
+                && !Self.isCasHost(entry.url)
+                && !CasLoginPages.isAuthFailureResponse(entry.body)
+                && (hasWebVpnTicket() || WebVPNCodec.fromVpnURL(entry.url.absoluteString) != nil)
+            if gatewayOK {
+                await exportCookiesToSystem(allowWebKit: allowWebKit)
+                return true
+            }
+        }
+
+        postURL = entry.url
+        executionInput = CasLoginPages.extractHiddenInput(entry.body, name: "execution")
+
+        if CasLoginPages.isSafetyVerifyPage(entry.body) {
+            return false
+        }
+
+        if executionInput.isEmpty && !Self.isCasHost(entry.url) && !WebVPNCodec.isLoginLanding(entry.url) {
+            if entry.status < 400 || (isGatewayLogin && hasWebVpnTicket()) {
+                await exportCookiesToSystem(allowWebKit: allowWebKit)
+                return true
+            }
+            return false
+        }
+
+        guard Self.isCasHost(entry.url), !executionInput.isEmpty else {
+            return false
+        }
+
+        mfaEnabled = CasLoginPages.extractMfaEnabled(entry.body)
+
+        do {
+            encryptedPassword = try await encryptPassword(rawPassword)
+        } catch {
+            return false
+        }
+
+        var mfaState = ""
+        if mfaEnabled {
+            let detectURL = resolveCasURL(Self.mfaDetectURL)
+            guard let detect = try? await performFormPost(
+                url: detectURL,
+                fields: [
+                    "username": username,
+                    "password": encryptedPassword,
+                    "fpVisitorId": fpVisitorId
+                ],
+                referer: postURL.absoluteString
+            ) else {
+                return false
+            }
+            if let root = try? JSONSerialization.jsonObject(with: Data(detect.body.utf8)) as? [String: Any],
+               let data = root["data"] as? [String: Any] {
+                let state = (data["state"] as? String) ?? ""
+                let need = (data["need"] as? Bool) ?? ((data["need"] as? NSNumber)?.boolValue ?? false)
+                mfaState = state
+                lastMfaState = state
+                if need {
+                    return false
+                }
+            }
+        }
+
+        let formURL = postURL
+        guard var resp = try? await performFormPost(
+            url: formURL,
+            fields: [
+                "username": username,
+                "password": encryptedPassword,
+                "execution": executionInput,
+                "_eventId": "submit",
+                "submit1": "Login1",
+                "fpVisitorId": fpVisitorId,
+                "captcha": "",
+                "currentMenu": "1",
+                "failN": String(failCount),
+                "mfaState": mfaState,
+                "geolocation": "",
+                "trustAgent": ""
+            ],
+            referer: formURL.absoluteString
+        ) else {
+            return false
+        }
+
+        // Handle RSA key rotation once if cached key was rejected.
+        if (resp.status == 401 || CasLoginPages.extractAlertMessage(resp.body) != nil), usedCachedRsaKey {
+            let freshExec = CasLoginPages.extractHiddenInput(resp.body, name: "execution")
+            if !freshExec.isEmpty && Self.isCasHost(resp.url) {
+                executionInput = freshExec
+                postURL = resp.url
+            }
+            cachedRsaPublicKey = nil
+            usedCachedRsaKey = false
+            if let reEncrypted = try? await encryptPassword(rawPassword),
+               let retried = try? await performFormPost(
+                url: postURL,
+                fields: [
+                    "username": username,
+                    "password": reEncrypted,
+                    "execution": executionInput,
+                    "_eventId": "submit",
+                    "submit1": "Login1",
+                    "fpVisitorId": fpVisitorId,
+                    "captcha": "",
+                    "currentMenu": "1",
+                    "failN": String(failCount),
+                    "mfaState": mfaState,
+                    "geolocation": "",
+                    "trustAgent": ""
+                ],
+                referer: postURL.absoluteString
+               ) {
+                encryptedPassword = reEncrypted
+                resp = retried
+            }
+        }
+
+        if let alert = CasLoginPages.extractAlertMessage(resp.body) {
+            let isLockout = alert.contains("锁定") || alert.contains("冻结") || alert.contains("频繁") || alert.contains("稍后")
+            let isBadCreds = !isLockout && (alert.contains("密码") || alert.contains("用户名") || alert.contains("账号") || alert.lowercased().contains("invalid"))
+            if isBadCreds {
+                CampusCredentialVault.markPasswordInvalidated(true)
+            }
+            return false
+        }
+
+        if CasLoginPages.isSafetyVerifyPage(resp.body) {
+            return false
+        }
+
+        // Handle multi-account choice silently (e.g. undergrad / postgrad).
+        let choices = CasLoginPages.extractAccountChoices(resp.body)
+        if !choices.isEmpty {
+            let exec = CasLoginPages.extractHiddenInput(resp.body, name: "execution")
+            let keyword = preferredAccountType == "postgraduate" ? "研究" : "本科"
+            if let picked = choices.first(where: { $0.name.contains(keyword) }) ?? choices.first {
+                let target = Self.isCasHost(resp.url) ? resp.url : postURL
+                guard let chosenResp = try? await performFormPost(
+                    url: target,
+                    fields: [
+                        "execution": exec,
+                        "_eventId": "submit",
+                        "geolocation": "",
+                        "fpVisitorId": fpVisitorId,
+                        "trustAgent": "true",
+                        "username": picked.label,
+                        "useDefault": "false"
+                    ],
+                    referer: target.absoluteString
+                ) else {
+                    return false
+                }
+                resp = chosenResp
+            } else {
+                return false
+            }
+        }
+
+        if Self.isCasHost(resp.url) && !CasLoginPages.extractHiddenInput(resp.body, name: "execution").isEmpty {
+            return false
+        }
+
+        if isGatewayLogin {
+            let ok = !WebVPNCodec.isLoginLanding(resp.url)
+                && !Self.isCasHost(resp.url)
+                && !CasLoginPages.isAuthFailureResponse(resp.body)
+                && (hasWebVpnTicket() || WebVPNCodec.fromVpnURL(resp.url.absoluteString) != nil)
+            if ok {
+                if let key = cachedRsaPublicKey, !key.isEmpty {
+                    CampusCredentialVault.updateCachedRsaPublicKey(key)
+                }
+                await exportCookiesToSystem(allowWebKit: allowWebKit)
+                return true
+            }
+            return false
+        }
+
+        if !WebVPNCodec.isLoginLanding(resp.url)
+            && !Self.isCasHost(resp.url)
+            && !CasLoginPages.isAuthFailureResponse(resp.body) {
+            if let key = cachedRsaPublicKey, !key.isEmpty {
+                CampusCredentialVault.updateCachedRsaPublicKey(key)
+            }
+            await exportCookiesToSystem(allowWebKit: allowWebKit)
+            return true
+        }
+        return false
     }
 
     // MARK: - Login State Machine
@@ -1129,7 +1594,7 @@ final class CasAuthClient {
     }
 
     private func fetchRsaPublicKey() async throws -> String {
-        var req = URLRequest(url: Self.publicKeyURL)
+        var req = URLRequest(url: resolveCasURL(Self.publicKeyURL))
         req.setValue(postURL.absoluteString, forHTTPHeaderField: "Referer")
         let resp = try await performRequest(req)
         let body = resp.body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1217,6 +1682,26 @@ final class CasAuthClient {
         var req = original
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+
+        if webVpnMode {
+            if let url = req.url, !WebVPNCodec.isWebVpnURL(url.absoluteString),
+               let rewritten = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
+                req.url = rewritten
+            }
+            if let ref = req.value(forHTTPHeaderField: "Referer"),
+               !ref.isEmpty,
+               !WebVPNCodec.isWebVpnURL(ref) {
+                req.setValue(WebVPNCodec.toVpnURL(ref), forHTTPHeaderField: "Referer")
+            }
+            if let origin = req.value(forHTTPHeaderField: "Origin"),
+               !origin.isEmpty,
+               !WebVPNCodec.isWebVpnURL(origin) {
+                req.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+            } else if req.httpMethod?.uppercased() == "POST" {
+                req.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+            }
+        }
+
         if let url = req.url, let cookieHeader = cookieJar.cookieHeaderValue(for: url) {
             req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }

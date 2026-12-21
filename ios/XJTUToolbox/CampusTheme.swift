@@ -307,3 +307,18 @@ final class ThemeStore: ObservableObject {
         }
     }
 }
+
+extension View {
+    /// Pull-to-refresh wrapper isolated from SwiftUI `.refreshable` structured cancellation
+    /// so in-flight network requests finish cleanly without showing spurious "已取消" errors.
+    func safeRefreshable(_ action: @escaping @MainActor () async -> Void) -> some View {
+        self.refreshable {
+            await withCheckedContinuation { continuation in
+                Task { @MainActor in
+                    await action()
+                    continuation.resume()
+                }
+            }
+        }
+    }
+}

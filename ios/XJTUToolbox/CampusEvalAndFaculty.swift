@@ -568,6 +568,8 @@ final class QmsEvaluationStore: ObservableObject {
             guard gen == generation else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看评教任务。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == generation else { return }
             errorMessage = error.localizedDescription
@@ -585,6 +587,8 @@ final class QmsEvaluationStore: ObservableObject {
             try await api.submitBest(q, comment: comment)
             statusMessage = "已完成「\(q.courseName)」评教"
             await load(force: true)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = "「\(q.courseName)」评教失败：\(error.localizedDescription)"
         }
@@ -608,6 +612,8 @@ final class QmsEvaluationStore: ObservableObject {
             do {
                 try await api.submitBest(q, comment: comment)
                 successCount += 1
+            } catch where CampusAPI.isCancellationError(error) {
+                return
             } catch {
                 lastError = "「\(q.courseName)」：\(error.localizedDescription)"
             }
@@ -633,6 +639,8 @@ final class QmsEvaluationStore: ObservableObject {
             try await api.recall(q)
             statusMessage = "已将「\(q.courseName)」撤回为草稿"
             await load(force: true)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = "撤回失败：\(error.localizedDescription)"
         }
@@ -733,10 +741,8 @@ struct CourseEvaluationView: View {
             }
             .padding(20)
         }
-        .refreshable {
-            await Task { @MainActor in
-                await evalStore.load(force: true)
-            }.value
+        .safeRefreshable {
+            await evalStore.load(force: true)
         }
         .task {
             await evalStore.load(force: false)
@@ -1315,6 +1321,8 @@ final class FacultyStore: ObservableObject {
                     members.append(m)
                 }
             }
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == requestGeneration else { return }
             errorMessage = "查询教师信息失败：\(error.localizedDescription)"

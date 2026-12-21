@@ -352,6 +352,8 @@ final class EmptyRoomStore: ObservableObject {
             guard gen == cdnLoadGeneration else { return }
             cdnRooms = []
             requiresLoginForFullDay = true
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == cdnLoadGeneration else { return }
             cdnRooms = []
@@ -433,6 +435,8 @@ final class EmptyRoomStore: ObservableObject {
             guard gen == directLoadGeneration else { return }
             directRooms = rooms
             await api.persistCookies()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == directLoadGeneration else { return }
             directRooms = []
@@ -593,6 +597,8 @@ final class SchoolCalendarStore: ObservableObject {
             }
             applyTerms(parsed)
             writeDiskCache(parsed)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             if terms.isEmpty {
                 errorMessage = error.localizedDescription
@@ -1927,6 +1933,8 @@ final class LmsStore: ObservableObject {
             default:
                 errorMessage = error.localizedDescription
             }
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }

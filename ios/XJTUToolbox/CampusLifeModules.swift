@@ -107,6 +107,8 @@ final class CampusBusStore: ObservableObject {
                     stops: stops
                 )
             }.sorted { $0.time < $1.time }
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == requestGeneration else { return }
             errorMessage = "获取校车时刻失败：\(error.localizedDescription)"
@@ -217,10 +219,8 @@ struct CampusBusView: View {
             .padding(20)
         }
         .searchable(text: $searchText, prompt: "搜索路线、站点或校区")
-        .refreshable {
-            await Task { @MainActor in
-                await busStore.load(force: true)
-            }.value
+        .safeRefreshable {
+            await busStore.load(force: true)
         }
         .task {
             await busStore.load(force: false)
@@ -496,6 +496,8 @@ final class CampusYellowPageStore: ObservableObject {
             if let encoded = try? JSONEncoder().encode(payload) {
                 UserDefaults.standard.set(encoded, forKey: Self.cacheKey)
             }
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             if departments.isEmpty {
                 errorMessage = "获取校园黄页失败：\(error.localizedDescription)"
@@ -621,10 +623,8 @@ struct CampusYellowPageView: View {
             .padding(20)
         }
         .searchable(text: $searchText, prompt: "搜索部门名称或电话号码")
-        .refreshable {
-            await Task { @MainActor in
-                await store.load(force: true)
-            }.value
+        .safeRefreshable {
+            await store.load(force: true)
         }
         .task {
             await store.load(force: false)

@@ -435,6 +435,8 @@ final class YwtbInboxStore: ObservableObject {
             guard gen == generation else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看校园消息与待办。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == generation else { return }
             errorMessage = error.localizedDescription
@@ -515,10 +517,8 @@ struct CampusInboxView: View {
             }
             .padding(20)
         }
-        .refreshable {
-            await Task { @MainActor in
-                await inboxStore.load(force: true)
-            }.value
+        .safeRefreshable {
+            await inboxStore.load(force: true)
         }
         .task {
             await inboxStore.load(force: false)
@@ -1249,6 +1249,8 @@ final class SsActivityStore: ObservableObject {
             guard gen == generation else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后浏览智慧社区活动。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == generation else { return }
             errorMessage = error.localizedDescription
@@ -1271,6 +1273,8 @@ final class SsActivityStore: ObservableObject {
             guard gen == generation else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看我的报名。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == generation else { return }
             errorMessage = error.localizedDescription
@@ -1452,14 +1456,12 @@ struct CampusActivitiesView: View {
             }
             .padding(20)
         }
-        .refreshable {
-            await Task { @MainActor in
-                if tabIndex == 0 {
-                    await activityStore.loadActivities(reset: true)
-                } else {
-                    await activityStore.loadMyApplies()
-                }
-            }.value
+        .safeRefreshable {
+            if tabIndex == 0 {
+                await activityStore.loadActivities(reset: true)
+            } else {
+                await activityStore.loadMyApplies()
+            }
         }
         .task {
             if activityStore.activities.isEmpty {
@@ -1763,6 +1765,8 @@ private struct SsActivityDetailSheet: View {
         defer { isLoading = false }
         do {
             detail = try await activityStore.api.fetchDetail(id: activityId)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1778,6 +1782,8 @@ private struct SsActivityDetailSheet: View {
             feedbackMessage = "报名成功"
             await reloadDetail()
             await activityStore.loadMyApplies()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1793,6 +1799,8 @@ private struct SsActivityDetailSheet: View {
             feedbackMessage = "已取消报名"
             await reloadDetail()
             await activityStore.loadMyApplies()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1807,6 +1815,8 @@ private struct SsActivityDetailSheet: View {
             try await activityStore.api.signIn(id: activityId, code: signInCode)
             feedbackMessage = "签到成功"
             await reloadDetail()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }

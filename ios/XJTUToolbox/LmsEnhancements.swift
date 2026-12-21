@@ -482,6 +482,8 @@ struct LmsForumSheet: View {
                 errorText = nil
                 do {
                     topics = try await lms.api.fetchForumTopics(categoryId: categoryId)
+                } catch where CampusAPI.isCancellationError(error) {
+                    // ignore task cancellation
                 } catch {
                     errorText = error.localizedDescription
                 }

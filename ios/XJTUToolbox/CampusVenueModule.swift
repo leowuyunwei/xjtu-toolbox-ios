@@ -63,6 +63,43 @@ struct VenueAreaSlot: Identifiable, Equatable {
 
     var isAvailable: Bool { surplus > 0 }
 
+    static func parseStartEndMinutes(_ timeSlot: String) -> (start: Int, end: Int)? {
+        let normalized = timeSlot
+            .replacingOccurrences(of: "：", with: ":")
+            .replacingOccurrences(of: "~", with: "-")
+            .replacingOccurrences(of: "～", with: "-")
+            .replacingOccurrences(of: "至", with: "-")
+        let parts = normalized.split(separator: "-", maxSplits: 1)
+        guard parts.count >= 1,
+              let start = parseMinutes(String(parts[0])) else {
+            return nil
+        }
+        if parts.count >= 2, let rawEnd = parseMinutes(String(parts[1])) {
+            let end = (rawEnd == 0 && start > 0) ? 24 * 60 : rawEnd
+            return (start, end)
+        }
+        return (start, start)
+    }
+
+    private static func parseMinutes(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let comps = trimmed.split(separator: ":")
+        guard comps.count >= 2,
+              let hour = Int(comps[0].trimmingCharacters(in: .whitespaces)),
+              let minute = Int(comps[1].trimmingCharacters(in: .whitespaces).prefix(2)) else {
+            return nil
+        }
+        return hour * 60 + minute
+    }
+
+    var startMinuteSortKey: Int {
+        Self.parseStartEndMinutes(timeSlot)?.start ?? Int.max
+    }
+
+    var endMinuteSortKey: Int {
+        Self.parseStartEndMinutes(timeSlot)?.end ?? Int.max
+    }
+
     func hasEnded(now: Date = Date()) -> Bool {
         let cal = ExamCountdown.campusCalendar
         let parts = date.split(separator: "-").compactMap { Int($0) }
@@ -74,15 +111,9 @@ struct VenueAreaSlot: Identifiable, Equatable {
         if slotKey < todayKey { return true }
         if slotKey > todayKey { return false }
 
-        let endPart = timeSlot.split(separator: "-", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
-        let timeParts = endPart.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
-        guard timeParts.count >= 2,
-              let hour = Int(timeParts[0]),
-              let minute = Int(timeParts[1].prefix(2)) else {
-            return false
-        }
+        guard let range = Self.parseStartEndMinutes(timeSlot) else { return false }
         let nowMinutes = (nowComps.hour ?? 0) * 60 + (nowComps.minute ?? 0)
-        return hour * 60 + minute <= nowMinutes
+        return range.end <= nowMinutes
     }
 }
 
@@ -200,14 +231,29 @@ private final class VenueRedirectDelegate: NSObject, URLSessionDataDelegate {
         saveCookies(from: response)
         var next = request
         if isRewriteEnabled(),
-           let url = next.url,
-           url.host == "202.117.17.144",
-           let rewritten = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
-            next.url = rewritten
+           let url = next.url {
+            let host = url.host?.lowercased() ?? ""
+            if (host == "202.117.17.144" || host == "org.xjtu.edu.cn" || host == "login.xjtu.edu.cn"),
+               let rewritten = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
+                next.url = rewritten
+            }
+            if let ref = next.value(forHTTPHeaderField: "Referer"),
+               !ref.isEmpty,
+               !WebVPNCodec.isWebVpnURL(ref) {
+                next.setValue(WebVPNCodec.toVpnURL(ref), forHTTPHeaderField: "Referer")
+            }
+            if let origin = next.value(forHTTPHeaderField: "Origin"),
+               !origin.isEmpty,
+               !WebVPNCodec.isWebVpnURL(origin) {
+                next.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+            }
         }
-        if let targetURL = next.url,
-           let header = cookieJar.cookieHeaderValue(for: targetURL) {
-            next.setValue(header, forHTTPHeaderField: "Cookie")
+        if let targetURL = next.url {
+            if let header = cookieJar.cookieHeaderValue(for: targetURL) {
+                next.setValue(header, forHTTPHeaderField: "Cookie")
+            } else {
+                next.setValue(nil, forHTTPHeaderField: "Cookie")
+            }
         }
         completionHandler(next)
     }
@@ -310,16 +356,13 @@ final class CampusVenueAPI {
         while true {
             do {
                 if usingWebVPN {
-                    _ = try await rawGET(
-                        urlString: WebVPNCodec.loginURL.absoluteString,
-                        referer: WebVPNCodec.gatewayOrigin,
-                        ajax: false
-                    )
+                    _ = await CasAuthClient.ensureWebVpnGatewaySession(allowWebKit: true)
+                    await syncCookiesFromSystem()
                 }
 
                 _ = try await rawGET(
-                    urlString: Self.oauthLoginURL,
-                    referer: "\(Self.directBase)/index.html",
+                    urlString: resolveURL(Self.oauthLoginURL),
+                    referer: resolveURL("\(Self.directBase)/index.html"),
                     ajax: false
                 )
 
@@ -330,20 +373,58 @@ final class CampusVenueAPI {
                     return
                 }
 
-                if !didTryRenewal, await onAttemptSilentCasRenewal?() == true {
+                if !didTryRenewal {
                     didTryRenewal = true
-                    await syncCookiesFromSystem()
-                    continue
+                    let renewed: Bool
+                    if usingWebVPN {
+                        let oauthURL = URL(string: Self.oauthLoginURL)!
+                        let vpnOk = await CasAuthClient.ensureWebVpnServiceSession(entryURL: oauthURL, allowWebKit: true)
+                        if vpnOk {
+                            renewed = true
+                        } else {
+                            let casOk = (await onAttemptSilentCasRenewal?()) ?? false
+                            if casOk {
+                                renewed = await CasAuthClient.ensureWebVpnServiceSession(entryURL: oauthURL, allowWebKit: true)
+                            } else {
+                                renewed = false
+                            }
+                        }
+                    } else {
+                        renewed = (await onAttemptSilentCasRenewal?()) ?? false
+                    }
+                    if renewed {
+                        await syncCookiesFromSystem()
+                        continue
+                    }
                 }
                 throw CampusAPIError.loginRequired
             } catch let err as URLError where !usingWebVPN && Self.shouldFallbackWebVPN(err) {
                 usingWebVPN = true
                 delegate.setRewriteToWebVPN(true)
             } catch CampusAPIError.loginRequired {
-                if !didTryRenewal, await onAttemptSilentCasRenewal?() == true {
+                if !didTryRenewal {
                     didTryRenewal = true
-                    await syncCookiesFromSystem()
-                    continue
+                    let renewed: Bool
+                    if usingWebVPN {
+                        let oauthURL = URL(string: Self.oauthLoginURL)!
+                        let vpnOk = await CasAuthClient.ensureWebVpnServiceSession(entryURL: oauthURL, allowWebKit: true)
+                        if vpnOk {
+                            renewed = true
+                        } else {
+                            let casOk = (await onAttemptSilentCasRenewal?()) ?? false
+                            if casOk {
+                                renewed = await CasAuthClient.ensureWebVpnServiceSession(entryURL: oauthURL, allowWebKit: true)
+                            } else {
+                                renewed = false
+                            }
+                        }
+                    } else {
+                        renewed = (await onAttemptSilentCasRenewal?()) ?? false
+                    }
+                    if renewed {
+                        await syncCookiesFromSystem()
+                        continue
+                    }
                 }
                 throw CampusAPIError.loginRequired
             }
@@ -424,15 +505,38 @@ final class CampusVenueAPI {
 
         let ok = try await fetchSlotGroup(action: "findOkArea", serviceId: serviceId, date: date)
         let locked = (try? await fetchSlotGroup(action: "findLockArea", serviceId: serviceId, date: date)) ?? []
-        return (ok + locked).sorted {
-            if $0.timeSlot != $1.timeSlot { return $0.timeSlot < $1.timeSlot }
-            return $0.areaName < $1.areaName
+
+        // Deduplicate by (stockId, areaDetailId, timeSlot), preferring available entries from findOkArea.
+        var byKey: [String: VenueAreaSlot] = [:]
+        for slot in ok + locked {
+            let key = "\(slot.stockId)|\(slot.areaDetailId)|\(slot.timeSlot)"
+            if let existing = byKey[key] {
+                if !existing.isAvailable && slot.isAvailable {
+                    byKey[key] = slot
+                }
+            } else {
+                byKey[key] = slot
+            }
+        }
+
+        return byKey.values.sorted { lhs, rhs in
+            if lhs.startMinuteSortKey != rhs.startMinuteSortKey {
+                return lhs.startMinuteSortKey < rhs.startMinuteSortKey
+            }
+            if lhs.endMinuteSortKey != rhs.endMinuteSortKey {
+                return lhs.endMinuteSortKey < rhs.endMinuteSortKey
+            }
+            if lhs.timeSlot != rhs.timeSlot {
+                return lhs.timeSlot < rhs.timeSlot
+            }
+            return lhs.areaName < rhs.areaName
         }
     }
 
     private func fetchSlotGroup(action: String, serviceId: Int, date: String) async throws -> [VenueAreaSlot] {
         let encodedDate = Self.formPercentEncode(date)
-        let plain = "\(Self.directBase)/product/\(action).html?s_date=\(encodedDate)&serviceid=\(serviceId)"
+        let cacheBust = Int(Date().timeIntervalSince1970 * 1000)
+        let plain = "\(Self.directBase)/product/\(action).html?s_date=\(encodedDate)&serviceid=\(serviceId)&_=\(cacheBust)"
         let referer = "\(Self.directBase)/product/show.html?id=\(serviceId)"
         let body = try await requestJsonText(method: "GET", plainURL: plain, plainReferer: referer, ajax: true)
 
@@ -841,9 +945,9 @@ final class CampusVenueAPI {
 
     private func persistVenueCookies() async {
         let all = cookieJar.allCookies()
-        let xjtuCookies = all.filter { $0.domain.lowercased().contains("xjtu.edu.cn") }
-        if !xjtuCookies.isEmpty {
-            SessionCookieVault.save(SessionCookieVault.promoteSessionCookies(xjtuCookies))
+        let toSave = all.filter { SessionCookieVault.isCampusDomain($0.domain) }
+        if !toSave.isEmpty {
+            SessionCookieVault.save(SessionCookieVault.promoteSessionCookies(toSave))
         }
         let shareToWK = all.filter { cookie in
             let dom = cookie.domain.lowercased()
@@ -851,8 +955,14 @@ final class CampusVenueAPI {
         }
         let store = WKWebsiteDataStore.default().httpCookieStore
         for cookie in shareToWK {
-            await store.setCookie(cookie)
+            await withCheckedContinuation { continuation in
+                store.setCookie(cookie) { continuation.resume() }
+            }
         }
+    }
+
+    func syncCookiesToWebKit() async {
+        await persistVenueCookies()
     }
 }
 
@@ -972,6 +1082,8 @@ final class CampusVenueStore: ObservableObject {
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看体育场馆。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             usingWebVPN = api.usingWebVPN
             errorMessage = error.localizedDescription
@@ -1005,6 +1117,8 @@ final class CampusVenueStore: ObservableObject {
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看场馆订单。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             usingWebVPN = api.usingWebVPN
             errorMessage = error.localizedDescription
@@ -1024,6 +1138,8 @@ final class CampusVenueStore: ObservableObject {
             orders.append(contentsOf: unique)
             ordersPage = nextPage
             ordersHasMore = pageData.hasMore
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1047,6 +1163,8 @@ final class CampusVenueStore: ObservableObject {
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             requiresLogin = true
             errorMessage = "会话已过期，请重新登录统一身份认证。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1126,7 +1244,7 @@ struct CampusVenueView: View {
                 .accessibilityLabel("打开体育场馆官方网站")
             }
         }
-        .refreshable {
+        .safeRefreshable {
             if activeTab == 0 {
                 await venueStore.loadVenues(force: true)
             } else {
@@ -1474,7 +1592,7 @@ struct VenueSlotDetailSheet: View {
     @State private var selectedDate: String = ""
     @State private var slots: [VenueAreaSlot] = []
     @State private var isLoading = false
-    @State private var onlyAvailable = true
+    @State private var onlyAvailable = false
     @State private var errorText: String?
     @State private var webBookingTarget: VenueIdentifiableURL?
 
@@ -1484,6 +1602,15 @@ struct VenueSlotDetailSheet: View {
         f.calendar = ExamCountdown.campusCalendar
         f.timeZone = ExamCountdown.campusCalendar.timeZone
         f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static let monthDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.calendar = ExamCountdown.campusCalendar
+        f.timeZone = ExamCountdown.campusCalendar.timeZone
+        f.dateFormat = "M/d"
         return f
     }()
 
@@ -1498,11 +1625,18 @@ struct VenueSlotDetailSheet: View {
 
     private var dateOptions: [(apiDate: String, label: String)] {
         let cal = ExamCountdown.campusCalendar
-        let count = min(max(venue.advanceDay, 1), 10)
-        return (0..<count).compactMap { offset in
+        let maxOffset = min(max(venue.advanceDay, 1), 14)
+        return (0...maxOffset).compactMap { offset in
             guard let date = cal.date(byAdding: .day, value: offset, to: Date()) else { return nil }
             let apiDate = Self.apiDateFormatter.string(from: date)
-            let label = offset == 0 ? "今天" : (offset == 1 ? "明天" : Self.labelDateFormatter.string(from: date))
+            let md = Self.monthDayFormatter.string(from: date)
+            let label: String
+            switch offset {
+            case 0: label = "今天 \(md)"
+            case 1: label = "明天 \(md)"
+            case 2: label = "后天 \(md)"
+            default: label = Self.labelDateFormatter.string(from: date)
+            }
             return (apiDate, label)
         }
     }
@@ -1515,7 +1649,19 @@ struct VenueSlotDetailSheet: View {
             return true
         }
         let dict = Dictionary(grouping: visible, by: { $0.timeSlot.isEmpty ? "全天" : $0.timeSlot })
-        return dict.keys.sorted().map { ($0, dict[$0] ?? []) }
+        return dict
+            .map { key, items in
+                let sortedItems = items.sorted { $0.areaName < $1.areaName }
+                let sortStart = sortedItems.map(\.startMinuteSortKey).min() ?? Int.max
+                let sortEnd = sortedItems.map(\.endMinuteSortKey).min() ?? Int.max
+                return (timeSlot: key, items: sortedItems, sortStart: sortStart, sortEnd: sortEnd)
+            }
+            .sorted { lhs, rhs in
+                if lhs.sortStart != rhs.sortStart { return lhs.sortStart < rhs.sortStart }
+                if lhs.sortEnd != rhs.sortEnd { return lhs.sortEnd < rhs.sortEnd }
+                return lhs.timeSlot < rhs.timeSlot
+            }
+            .map { ($0.timeSlot, $0.items) }
     }
 
     var body: some View {
@@ -1596,10 +1742,13 @@ struct VenueSlotDetailSheet: View {
                     }
 
                     Button {
-                        webBookingTarget = VenueIdentifiableURL(
-                            title: venue.name,
-                            url: venueStore.api.venueWebBookingURL(serviceId: venue.id)
-                        )
+                        Task {
+                            await venueStore.api.syncCookiesToWebKit()
+                            webBookingTarget = VenueIdentifiableURL(
+                                title: venue.name,
+                                url: venueStore.api.venueWebBookingURL(serviceId: venue.id)
+                            )
+                        }
                     } label: {
                         HStack {
                             Spacer()
@@ -1618,8 +1767,18 @@ struct VenueSlotDetailSheet: View {
             .background(Color.campusCanvas.ignoresSafeArea())
             .navigationTitle("场馆时段余位")
             .navigationBarTitleDisplayMode(.inline)
+            .safeRefreshable {
+                await fetchSlots()
+            }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        Task { await fetchSlots() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("刷新时段余位")
+
                     Button("关闭") { dismiss() }
                 }
             }
@@ -1642,6 +1801,8 @@ struct VenueSlotDetailSheet: View {
         defer { isLoading = false }
         do {
             slots = try await venueStore.loadSlots(for: venue.id, date: selectedDate)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             slots = []
             errorText = error.localizedDescription

@@ -627,6 +627,8 @@ final class CampusCardStore: ObservableObject {
             }
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             errorMessage = "请先登录统一身份认证以同步校园卡实时数据。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -645,6 +647,8 @@ final class CampusCardStore: ObservableObject {
             totalCount = res.total
             let existingIds = Set(transactions.map(\.id))
             transactions.append(contentsOf: res.items.filter { !existingIds.contains($0.id) })
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -816,6 +820,8 @@ struct PaymentBarcodeSheet: View {
             if refreshVouchers {
                 vouchers = (try? await card.api.fetchVouchers()) ?? vouchers
             }
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -832,6 +838,8 @@ struct PaymentBarcodeSheet: View {
             try await card.api.updateVoucherStatus(selectedIds: Array(selected))
             vouchers = (try? await card.api.fetchVouchers()) ?? vouchers
             barcodeText = try await card.api.fetchPaymentBarcode()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }

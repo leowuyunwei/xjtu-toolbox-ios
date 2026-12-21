@@ -1117,6 +1117,8 @@ final class DegreeAuditStore: ObservableObject {
             guard gen == loadGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看培养方案与学分核查。"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
@@ -1134,6 +1136,8 @@ final class DegreeAuditStore: ObservableObject {
             let finished = try await api.recalculateOfficialReport()
             infoMessage = finished ? "官方学业完成报告已重算完成。" : "重算请求已提交，稍后下拉刷新即可查看最新官方报告。"
             await load(force: true, localGrades: localGrades, localCourses: localCourses)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1146,6 +1150,8 @@ final class DegreeAuditStore: ObservableObject {
 
         do {
             searchResults = try await api.searchCampusPlans(keyword: keyword, grade: grade)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1162,6 +1168,8 @@ final class DegreeAuditStore: ObservableObject {
                 localGrades: localGrades,
                 localCourses: localCourses
             )
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1221,7 +1229,7 @@ struct DegreeAuditView: View {
             }
             .padding(20)
         }
-        .refreshable {
+        .safeRefreshable {
             await degreeStore.load(force: true, localGrades: store.grades, localCourses: store.courses)
         }
         .background(Color.campusCanvas.ignoresSafeArea())
