@@ -271,6 +271,7 @@ final class CampusTextbookAPI {
     private static let baseURL = "https://jiaocai.lib.xjtu.edu.cn"
     private static let readerBaseURL = "https://jiaocai1.lib.xjtu.edu.cn"
     private static let guajieBaseURL = "http://jiaocai1.lib.xjtu.edu.cn:9088"
+    private static let casEntryURL = URL(string: "https://login.xjtu.edu.cn/cas/login?service=https://jiaocai.lib.xjtu.edu.cn/sso/login/3rd/17071")!
     private static let fid = "17071"
     private static let pageId = "13858"
     private static let searchId = "10700"
@@ -300,7 +301,7 @@ final class CampusTextbookAPI {
     private let cookieJar = CampusCookieJar()
     private let delegate: TextbookRedirectDelegate
     private let session: URLSession
-    private var usingWebVPN = false
+    var usingWebVPN = false
     private var primedJpgPaths = Set<String>()
 
     var onAttemptSilentCasRenewal: (() async -> Bool)?
@@ -497,6 +498,10 @@ final class CampusTextbookAPI {
             let (data, response) = try await session.data(for: req)
             let http = response as? HTTPURLResponse
             let status = http?.statusCode ?? 200
+            if let finalURL = http?.url, usingWebVPN && WebVPNCodec.isLoginLanding(finalURL) {
+                CasAuthClient.resetWebVpnCache()
+                throw CampusAPIError.loginRequired
+            }
             if status == 401 || status == 403 {
                 throw CampusAPIError.loginRequired
             }
@@ -622,18 +627,17 @@ final class CampusTextbookAPI {
     }
 
     private func performSilentTextbookRenewal() async -> Bool {
-        let entryURL = URL(string: "\(Self.baseURL)/entry/login")!
         if usingWebVPN {
-            let vpnOk = await CasAuthClient.ensureWebVpnServiceSession(entryURL: entryURL, allowWebKit: true)
+            let vpnOk = await CasAuthClient.ensureWebVpnServiceSession(entryURL: Self.casEntryURL, allowWebKit: true)
             if vpnOk { return true }
             let casOk = (await onAttemptSilentCasRenewal?()) ?? false
             guard casOk else { return false }
-            return await CasAuthClient.ensureWebVpnServiceSession(entryURL: entryURL, allowWebKit: true)
+            return await CasAuthClient.ensureWebVpnServiceSession(entryURL: Self.casEntryURL, allowWebKit: true)
         } else {
             let casOk = (await onAttemptSilentCasRenewal?()) ?? false
             if casOk {
                 await syncCookiesFromSystem()
-                _ = try? await rawGET(urlString: entryURL.absoluteString, referer: "\(Self.baseURL)/")
+                _ = try? await rawGET(urlString: Self.casEntryURL.absoluteString, referer: "\(Self.baseURL)/", ajax: false)
             }
             return casOk
         }
@@ -649,7 +653,7 @@ final class CampusTextbookAPI {
             guard seen.insert(next).inserted else {
                 return false
             }
-            guard let fetched = try? await rawGET(urlString: next, referer: referer) else {
+            guard let fetched = try? await rawGET(urlString: next, referer: referer, ajax: false) else {
                 return false
             }
             page = fetched
@@ -657,7 +661,7 @@ final class CampusTextbookAPI {
         return false
     }
 
-    private func rawGET(urlString: String, referer: String) async throws -> String {
+    private func rawGET(urlString: String, referer: String, ajax: Bool = true) async throws -> String {
         delegate.setUsingWebVPN(usingWebVPN)
         let targetString = usingWebVPN ? WebVPNCodec.toVpnURL(urlString) : urlString
         let targetReferer = usingWebVPN ? WebVPNCodec.toVpnURL(referer) : referer
@@ -668,7 +672,9 @@ final class CampusTextbookAPI {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
         req.httpMethod = "GET"
         req.setValue(targetReferer, forHTTPHeaderField: "Referer")
-        req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        if ajax {
+            req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        }
         req.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
         if let header = cookieJar.cookieHeaderValue(for: url) {
             req.setValue(header, forHTTPHeaderField: "Cookie")
@@ -694,7 +700,7 @@ final class CampusTextbookAPI {
             delegate.setUsingWebVPN(true)
             _ = await CasAuthClient.ensureWebVpnGatewaySession(allowWebKit: true)
             await syncCookiesFromSystem()
-            return try await rawGET(urlString: urlString, referer: referer)
+            return try await rawGET(urlString: urlString, referer: referer, ajax: ajax)
         }
     }
 
@@ -809,10 +815,23 @@ final class CampusTextbookAPI {
 
     private static func shouldFallbackWebVPN(_ err: URLError) -> Bool {
         switch err.code {
-        case .timedOut, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .dnsLookupFailed:
+        case .timedOut,
+             .cannotConnectToHost,
+             .cannotFindHost,
+             .networkConnectionLost,
+             .dnsLookupFailed,
+             .cannotLoadFromNetwork,
+             .secureConnectionFailed,
+             .serverCertificateHasBadDate,
+             .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot,
+             .serverCertificateNotYetValid,
+             .clientCertificateRejected,
+             .clientCertificateRequired:
             return true
         default:
-            return false
+            let nsErr = err as NSError
+            return nsErr.domain == NSURLErrorDomain && (-1206 ... -1200).contains(nsErr.code)
         }
     }
 
@@ -869,6 +888,7 @@ final class CampusTextbookStore: ObservableObject {
     @Published private(set) var isLoadingMore = false
     @Published private(set) var isResolvingReader = false
     @Published private(set) var requiresLogin = false
+    @Published private(set) var usingWebVPN = false
     @Published var errorMessage: String?
 
     let api = CampusTextbookAPI()
@@ -877,6 +897,19 @@ final class CampusTextbookStore: ObservableObject {
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
         didSet { api.onAttemptSilentCasRenewal = onAttemptSilentCasRenewal }
+    }
+
+    func toggleWebVPN() async {
+        api.usingWebVPN.toggle()
+        usingWebVPN = api.usingWebVPN
+        api.resetForLogout()
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            await search()
+        }
+    }
+
+    func syncUsingWebVPN() {
+        usingWebVPN = api.usingWebVPN
     }
 
     func resetForLogout() {
@@ -913,16 +946,19 @@ final class CampusTextbookStore: ObservableObject {
         do {
             let items = try await api.search(keyword: target, page: 1, pageSize: pageSize)
             guard gen == searchGeneration else { return }
+            usingWebVPN = api.usingWebVPN
             results = items
             hasMore = items.count >= pageSize
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             guard gen == searchGeneration else { return }
+            usingWebVPN = api.usingWebVPN
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后检索交大电子教材。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
             guard gen == searchGeneration else { return }
+            usingWebVPN = api.usingWebVPN
             errorMessage = error.localizedDescription
         }
     }
@@ -940,6 +976,7 @@ final class CampusTextbookStore: ObservableObject {
         do {
             let more = try await api.search(keyword: target, page: nextPage, pageSize: pageSize)
             guard gen == searchGeneration else { return }
+            usingWebVPN = api.usingWebVPN
             let existingIDs = Set(results.map(\.id))
             let uniqueMore = more.filter { !existingIDs.contains($0.id) }
             results.append(contentsOf: uniqueMore)
@@ -949,17 +986,19 @@ final class CampusTextbookStore: ObservableObject {
             return
         } catch {
             guard gen == searchGeneration else { return }
+            usingWebVPN = api.usingWebVPN
             errorMessage = error.localizedDescription
         }
     }
 
-    func resolveSsno(for book: TextbookItem) async -> String? {
+    func resolveSsno(for book: TextbookItem) async throws -> String? {
         if let ssno = book.ssno?.nilIfBlank {
             return ssno
         }
         isResolvingReader = true
         defer { isResolvingReader = false }
-        let fetched = try? await api.fetchSsno(for: book)
+        let fetched = try await api.fetchSsno(for: book)
+        usingWebVPN = api.usingWebVPN
         if let fetched, let idx = results.firstIndex(where: { $0.id == book.id }) {
             results[idx].ssno = fetched
         }
@@ -967,12 +1006,16 @@ final class CampusTextbookStore: ObservableObject {
     }
 
     func prepareWebCookies() async {
+        if api.usingWebVPN {
+            _ = await CasAuthClient.ensureWebVpnGatewaySession(allowWebKit: true)
+        }
         await api.prepareWebCookies()
     }
 
     func resolveReaderURL(for book: TextbookItem) async -> URL {
-        let ssno = await resolveSsno(for: book)
-        await api.prepareWebCookies()
+        let ssno = try? await resolveSsno(for: book)
+        usingWebVPN = api.usingWebVPN
+        await prepareWebCookies()
         return api.readerURL(for: book, resolvedSsno: ssno)
     }
 }
@@ -1075,9 +1118,19 @@ struct CampusTextbookView: View {
         .navigationTitle("教材教参")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
-                    showPortalWeb = true
+                    Task { await textbookStore.toggleWebVPN() }
+                } label: {
+                    Image(systemName: textbookStore.usingWebVPN ? "network.badge.shield.half.filled" : "wifi")
+                }
+                .accessibilityLabel(textbookStore.usingWebVPN ? "切换为校园直连" : "切换为校外 WebVPN")
+
+                Button {
+                    Task {
+                        await textbookStore.prepareWebCookies()
+                        showPortalWeb = true
+                    }
                 } label: {
                     Image(systemName: "safari")
                 }
@@ -1246,7 +1299,6 @@ private struct TextbookDetailSheet: View {
     private struct NativeReaderTarget: Identifiable {
         let id = UUID()
         let ssno: String
-        let fallbackURL: URL
     }
 
     var body: some View {
@@ -1274,12 +1326,17 @@ private struct TextbookDetailSheet: View {
                     Button {
                         Task {
                             readerNotice = nil
-                            if let ssno = await textbookStore.resolveSsno(for: book) {
-                                await textbookStore.prepareWebCookies()
-                                let fallback = textbookStore.api.readerURL(for: book, resolvedSsno: ssno)
-                                nativeReaderTarget = NativeReaderTarget(ssno: ssno, fallbackURL: fallback)
-                            } else {
-                                readerNotice = "该书目暂无电子全文（仅纸本馆藏），可点击下方打开馆藏详情页查看。"
+                            do {
+                                if let ssno = try await textbookStore.resolveSsno(for: book) {
+                                    await textbookStore.prepareWebCookies()
+                                    nativeReaderTarget = NativeReaderTarget(ssno: ssno)
+                                } else {
+                                    readerNotice = "该书目暂无电子全文（仅纸本馆藏），可点击下方打开馆藏详情页查看。"
+                                }
+                            } catch where CampusAPI.isCancellationError(error) {
+                                return
+                            } catch {
+                                readerNotice = error.localizedDescription
                             }
                         }
                     } label: {
@@ -1369,9 +1426,8 @@ private struct TextbookDetailSheet: View {
             }
             .fullScreenCover(item: $nativeReaderTarget) { target in
                 TextbookNativeReaderSheet(
-                    bookTitle: book.title,
+                    book: book,
                     ssno: target.ssno,
-                    fallbackURL: target.fallbackURL,
                     textbookStore: textbookStore
                 )
             }
@@ -1383,9 +1439,8 @@ private struct TextbookDetailSheet: View {
 }
 
 private struct TextbookNativeReaderSheet: View {
-    let bookTitle: String
+    let book: TextbookItem
     let ssno: String
-    let fallbackURL: URL
     @ObservedObject var textbookStore: CampusTextbookStore
     @Environment(\.dismiss) private var dismiss
 
@@ -1395,15 +1450,21 @@ private struct TextbookNativeReaderSheet: View {
     @State private var isOpeningBook = true
     @State private var isLoadingPage = false
     @State private var errorMessage: String?
-    @State private var showWebFallback = false
+    @State private var webFallbackURL: IdentifiableFallbackURL?
     @State private var sliderValue: Double = 0
     @State private var isDraggingSlider = false
+
+    private struct IdentifiableFallbackURL: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
 
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var dragOffset: CGSize = .zero
     @State private var lastDragOffset: CGSize = .zero
 
+    private var bookTitle: String { book.title }
     private var lastPageKey: String { "xjtu.textbook.lastpage.\(ssno)" }
 
     private var currentPage: TextbookPage? {
@@ -1439,7 +1500,8 @@ private struct TextbookNativeReaderSheet: View {
                     Button {
                         Task {
                             await textbookStore.prepareWebCookies()
-                            showWebFallback = true
+                            let url = textbookStore.api.readerURL(for: book, resolvedSsno: ssno)
+                            webFallbackURL = IdentifiableFallbackURL(url: url)
                         }
                     } label: {
                         Image(systemName: "safari")
@@ -1447,8 +1509,8 @@ private struct TextbookNativeReaderSheet: View {
                     .accessibilityLabel("在网页阅读器中打开")
                 }
             }
-            .sheet(isPresented: $showWebFallback) {
-                SharedSessionWebSheet(url: fallbackURL, title: bookTitle)
+            .sheet(item: $webFallbackURL) { target in
+                SharedSessionWebSheet(url: target.url, title: bookTitle)
             }
             .task {
                 await openBookAndLoadInitialPage()
@@ -1483,7 +1545,8 @@ private struct TextbookNativeReaderSheet: View {
                     Button("网页阅读") {
                         Task {
                             await textbookStore.prepareWebCookies()
-                            showWebFallback = true
+                            let url = textbookStore.api.readerURL(for: book, resolvedSsno: ssno)
+                            webFallbackURL = IdentifiableFallbackURL(url: url)
                         }
                     }
                     .buttonStyle(.bordered)
@@ -1658,6 +1721,7 @@ private struct TextbookNativeReaderSheet: View {
         errorMessage = nil
         do {
             let opened = try await textbookStore.api.openBook(ssno: ssno)
+            textbookStore.syncUsingWebVPN()
             handle = opened
             let saved = UserDefaults.standard.integer(forKey: lastPageKey)
             let startIdx = (saved >= 0 && saved < opened.pages.count) ? saved : 0

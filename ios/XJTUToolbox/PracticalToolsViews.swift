@@ -1828,9 +1828,43 @@ private struct SimpleSharedWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         var parent: SimpleSharedWebView
         var lastHandledTrigger = 0
+        private var didFallbackToWebVPN = false
 
         init(parent: SimpleSharedWebView) {
             self.parent = parent
+        }
+
+        private func isFallbackEligibleError(_ error: Error) -> Bool {
+            let nsErr = error as NSError
+            if nsErr.domain != NSURLErrorDomain { return false }
+            let code = nsErr.code
+            if (-1206 ... -1200).contains(code) { return true }
+            return code == NSURLErrorTimedOut
+                || code == NSURLErrorCannotFindHost
+                || code == NSURLErrorCannotConnectToHost
+                || code == NSURLErrorNetworkConnectionLost
+                || code == NSURLErrorDNSLookupFailed
+        }
+
+        private func attemptWebVPNFallbackIfEligible(on webView: WKWebView, error: Error) -> Bool {
+            guard !didFallbackToWebVPN, isFallbackEligibleError(error) else { return false }
+            let failingURL = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
+                ?? webView.url
+                ?? parent.url
+            let abs = failingURL.absoluteString
+            guard let host = failingURL.host?.lowercased(),
+                  SessionCookieVault.isCampusDomain(host),
+                  !WebVPNCodec.isWebVpnURL(abs),
+                  let vpnURL = URL(string: WebVPNCodec.toVpnURL(abs)) else {
+                return false
+            }
+            didFallbackToWebVPN = true
+            Task { @MainActor [weak self, weak webView] in
+                _ = await CasAuthClient.ensureWebVpnGatewaySession(allowWebKit: true)
+                guard let self, let webView else { return }
+                self.loadWithPersistedCookies(url: vpnURL, on: webView)
+            }
+            return true
         }
 
         func loadWithPersistedCookies(url: URL, on webView: WKWebView) {
@@ -1863,6 +1897,7 @@ private struct SimpleSharedWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             if (error as NSError).code == NSURLErrorCancelled { return }
+            if attemptWebVPNFallbackIfEligible(on: webView, error: error) { return }
             parent.onLoadingChanged(false)
             parent.onNavigationStateChanged(webView.canGoBack, webView.canGoForward)
             parent.onError("页面加载失败：\(error.localizedDescription)")
@@ -1870,6 +1905,7 @@ private struct SimpleSharedWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             if (error as NSError).code == NSURLErrorCancelled { return }
+            if attemptWebVPNFallbackIfEligible(on: webView, error: error) { return }
             parent.onLoadingChanged(false)
             parent.onNavigationStateChanged(webView.canGoBack, webView.canGoForward)
             parent.onError("页面加载中断：\(error.localizedDescription)")

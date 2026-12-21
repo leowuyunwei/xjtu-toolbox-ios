@@ -928,7 +928,17 @@ final class CampusVenueAPI {
 
     private static func shouldFallbackWebVPN(_ err: URLError) -> Bool {
         switch err.code {
-        case .timedOut, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .dnsLookupFailed:
+        case .timedOut,
+             .cannotConnectToHost,
+             .cannotFindHost,
+             .networkConnectionLost,
+             .dnsLookupFailed,
+             .cannotLoadFromNetwork,
+             .secureConnectionFailed,
+             .serverCertificateHasBadDate,
+             .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot,
+             .serverCertificateNotYetValid:
             return true
         default:
             return false
