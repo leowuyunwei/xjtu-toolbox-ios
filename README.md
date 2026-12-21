@@ -47,7 +47,8 @@
 - Release 页面：<https://github.com/leowuyunwei/xjtu-toolbox-ios/releases/tag/v0.4.21>
 - 安装包文件：`XianXiaoBang-v0.4.21-unsigned.ipa`
 - 文件直链：<https://github.com/leowuyunwei/xjtu-toolbox-ios/releases/download/v0.4.21/XianXiaoBang-v0.4.21-unsigned.ipa>
-- 校验信息：发布后补充精确字节大小与 SHA-256
+- 文件大小：`14490193` 字节（约 13.82 MiB）
+- SHA-256：`2096f181038624d8b845f7f36ff24844de5fc79fea36809812d5125fac47898b`
 
 安装步骤：
 1. 下载 `XianXiaoBang-v0.4.21-unsigned.ipa`（**未签名真机 IPA**，支持 iOS 17 及以上 iPhone 设备）。
