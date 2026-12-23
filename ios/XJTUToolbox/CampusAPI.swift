@@ -325,20 +325,25 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
             return
         }
 
-        if url.host == "login.xjtu.edu.cn" || url.path.contains("/cas/login") {
+        let host = url.host?.lowercased() ?? ""
+        let path = url.path.lowercased()
+        if host == "login.xjtu.edu.cn" || path.contains("/cas/login")
+            || (host == "org.xjtu.edu.cn" && (path.contains("openplatform/login") || path.contains("login"))) {
             hasLoadedJwxtPage = false
             finishPageNavigation(.failure(CampusAPIError.loginRequired))
             return
         }
 
-        if url.host == jwxtBase.host {
+        if host == jwxtBase.host?.lowercased() {
             if url.query?.contains("ticket=") == true, !didFollowTicketCleanNavigation {
                 didFollowTicketCleanNavigation = true
                 startJwxtNavigationLoad()
                 return
             }
             Task { @MainActor in
-                let hasLoginForm = (try? await webView.evaluateJavaScript("Boolean(document.getElementById('loginForm'))") as? Bool) ?? false
+                let hasLoginForm = (try? await webView.evaluateJavaScript(
+                    "Boolean(document.getElementById('loginForm') || document.getElementById('fm1') || document.querySelector('input[name=\"secState\"]'))"
+                ) as? Bool) ?? false
                 guard self.isNavigatingToJwxt else { return }
                 if hasLoginForm {
                     self.hasLoadedJwxtPage = false

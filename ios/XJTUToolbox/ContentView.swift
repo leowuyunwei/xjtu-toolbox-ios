@@ -246,6 +246,7 @@ struct HomeView: View {
 
     private func nextAgendaHeroCard(now: Date) -> some View {
         let cal = ExamCountdown.campusCalendar
+        let nowWeekday = (cal.component(.weekday, from: now) + 5) % 7 + 1
         let phase = DayPhase.current(at: now)
         let nowMinute = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
         let remaining = store.remainingAgendaItemsToday(now: now)
@@ -268,7 +269,7 @@ struct HomeView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.white.opacity(0.92))
                         Spacer()
-                        Text("星期\(weekdayNames[store.todayWeekday - 1])")
+                        Text("星期\(weekdayNames[nowWeekday - 1])")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Color.white)
                             .padding(.horizontal, 9)
@@ -541,7 +542,10 @@ struct ScheduleView: View {
                     Spacer()
                     if let cw = store.currentWeek, cw > 0, effectiveWeek != cw {
                         Button("回到本周(第\(cw)周)") {
-                            selectedWeek = cw
+                            selectedWeek = nil
+                            if viewMode == 1 {
+                                weekday = ExamCountdown.campusCalendar.component(.weekday, from: .now).mapToMondayFirst
+                            }
                         }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.campusBlue)
@@ -552,25 +556,36 @@ struct ScheduleView: View {
                 }
 
                 if store.isAuthenticated && store.totalWeeks > 0 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 7) {
-                            ForEach(1...max(1, store.totalWeeks), id: \.self) { wk in
-                                let isSelected = effectiveWeek == wk
-                                let isCurrent = store.currentWeek == wk
-                                Button {
-                                    selectedWeek = wk
-                                } label: {
-                                    Text(isCurrent ? "第\(wk)周·本" : "第\(wk)周")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(isSelected ? Color.white : (isCurrent ? Color.campusBlue : Color.campusInk))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(isSelected ? Color.campusBlue : Color.campusSurface, in: Capsule())
+                    ScrollViewReader { weekProxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(1...max(1, store.totalWeeks), id: \.self) { wk in
+                                    let isSelected = effectiveWeek == wk
+                                    let isCurrent = store.currentWeek == wk
+                                    Button {
+                                        selectedWeek = (wk == store.currentWeek) ? nil : wk
+                                    } label: {
+                                        Text(isCurrent ? "第\(wk)周·本" : "第\(wk)周")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(isSelected ? Color.white : (isCurrent ? Color.campusBlue : Color.campusInk))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(isSelected ? Color.campusBlue : Color.campusSurface, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(wk)
                                 }
-                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .onAppear {
+                            weekProxy.scrollTo(effectiveWeek, anchor: .center)
+                        }
+                        .onChange(of: effectiveWeek) { _, target in
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                weekProxy.scrollTo(target, anchor: .center)
                             }
                         }
-                        .padding(.vertical, 2)
                     }
                 }
 
@@ -725,18 +740,14 @@ struct ScheduleView: View {
             }
             .padding(20)
         }
-        .onAppear {
-            if selectedWeek == nil, let cw = store.currentWeek, cw > 0 {
-                selectedWeek = cw
-            }
-        }
         .task {
             await store.holidays.loadIfNeeded()
         }
-        .onChange(of: store.currentWeek) { _, newWeek in
-            if selectedWeek == nil, let nw = newWeek, nw > 0 {
-                selectedWeek = nw
-            }
+        .onChange(of: store.termCode) { _, _ in
+            selectedWeek = nil
+        }
+        .onChange(of: store.isAuthenticated) { _, _ in
+            selectedWeek = nil
         }
         .safeRefreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
@@ -1035,6 +1046,9 @@ struct ProfileView: View {
     @EnvironmentObject private var store: CampusStore
     @EnvironmentObject private var theme: ThemeStore
     @State private var showLogoutConfirm = false
+    @State private var showClearCacheConfirm = false
+    @State private var tempCacheSizeText = "计算中…"
+    @State private var cacheNoticeText: String?
 
     var body: some View {
         ScrollView {
@@ -1072,6 +1086,18 @@ struct ProfileView: View {
                         ProfileRow(icon: "network.badge.shield.half.filled", title: "WebVPN 工具", detail: "校外访问校内网站", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
+                    Button {
+                        showClearCacheConfirm = true
+                    } label: {
+                        ProfileRow(
+                            icon: "trash.circle.fill",
+                            title: "清理临时缓存",
+                            detail: cacheNoticeText ?? "教材图片、空闲教室与校历缓存（\(tempCacheSizeText)）",
+                            showsChevron: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 56)
                     NavigationLink(destination: AboutView()) {
                         ProfileRow(icon: "info.circle.fill", title: "关于仙小帮", detail: "v\(AppMetadata.shortVersion)", showsChevron: true)
                     }
@@ -1084,13 +1110,32 @@ struct ProfileView: View {
             }
             .padding(20)
         }
+        .safeRefreshable {
+            await store.refreshFromUserAction()
+            if store.isAuthenticated {
+                await store.profile.load(force: true, silent: false)
+            }
+            refreshCacheSize()
+        }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("我的")
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            refreshCacheSize()
             if store.isAuthenticated {
                 await store.profile.load(force: false, silent: true)
             }
+        }
+        .alert("清理临时缓存", isPresented: $showClearCacheConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("立即清理", role: .destructive) {
+                let freed = CampusTempCacheManager.clear()
+                let freedText = CampusTempCacheManager.formatBytes(freed)
+                tempCacheSizeText = CampusTempCacheManager.formatBytes(CampusTempCacheManager.totalBytes())
+                cacheNoticeText = freed > 0 ? "已清理 \(freedText) 临时缓存" : "当前没有可清理的临时缓存"
+            }
+        } message: {
+            Text("仅清理教材图片、空闲教室及校历等可重新下载的临时缓存；已保存的电子成绩单、学辅资料、自建日程、收藏与登录状态将完整保留。")
         }
         .alert("退出登录", isPresented: $showLogoutConfirm) {
             Button("取消", role: .cancel) {}
@@ -1100,6 +1145,77 @@ struct ProfileView: View {
         } message: {
             Text("将清除本机保存的统一身份认证登录状态与缓存数据。")
         }
+    }
+
+    private func refreshCacheSize() {
+        cacheNoticeText = nil
+        tempCacheSizeText = CampusTempCacheManager.formatBytes(CampusTempCacheManager.totalBytes())
+    }
+}
+
+private enum CampusTempCacheManager {
+    private static let safeRelativePaths = [
+        "jiaocai1",
+        "empty-room-cdn",
+        "empty-room-direct-day",
+        "school-calendar-v1.json"
+    ]
+
+    private static var cachesRoot: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    }
+
+    static func totalBytes() -> Int64 {
+        guard let root = cachesRoot else { return 0 }
+        let fm = FileManager.default
+        var total: Int64 = 0
+        for rel in safeRelativePaths {
+            let url = root.appendingPathComponent(rel)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                if let enumerator = fm.enumerator(
+                    at: url,
+                    includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                    options: [.skipsHiddenFiles]
+                ) {
+                    for case let fileURL as URL in enumerator {
+                        if let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                           vals.isRegularFile == true,
+                           let size = vals.fileSize {
+                            total += Int64(size)
+                        }
+                    }
+                }
+            } else if let vals = try? url.resourceValues(forKeys: [.fileSizeKey]),
+                      let size = vals.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+
+    @discardableResult
+    static func clear() -> Int64 {
+        let before = totalBytes()
+        guard let root = cachesRoot else { return 0 }
+        let fm = FileManager.default
+        for rel in safeRelativePaths {
+            let url = root.appendingPathComponent(rel)
+            if fm.fileExists(atPath: url.path) {
+                try? fm.removeItem(at: url)
+            }
+        }
+        let after = totalBytes()
+        return max(0, before - after)
+    }
+
+    static func formatBytes(_ bytes: Int64) -> String {
+        if bytes <= 0 { return "0 KB" }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        return formatter.string(fromByteCount: bytes)
     }
 }
 
@@ -1168,7 +1284,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.21"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.22"
     }
 }
 
@@ -1359,7 +1475,7 @@ struct LoginPrompt: View {
                 .font(.subheadline)
                 .foregroundStyle(Color.campusMuted)
             Button { store.loginRequest = target } label: {
-                Text("打开学校登录页")
+                Text("立即登录")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 16)

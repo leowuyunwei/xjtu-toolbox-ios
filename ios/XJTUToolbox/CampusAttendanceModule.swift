@@ -1192,35 +1192,47 @@ final class CampusAttendanceStore: ObservableObject {
     }
 
     func loadStreams() async {
+        loadGeneration += 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if gen == loadGeneration { isLoading = false } }
         do {
-            streams = try await api.fetchStreams(daysBack: 21)
+            let fetched = try await api.fetchStreams(daysBack: 21)
+            guard gen == loadGeneration else { return }
+            streams = fetched
             usingWebVPN = api.usingWebVPN
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == loadGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录后查看刷卡记录。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func loadLeaves() async {
+        loadGeneration += 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if gen == loadGeneration { isLoading = false } }
         do {
-            leaves = try await api.fetchLeaves()
+            let fetched = try await api.fetchLeaves()
+            guard gen == loadGeneration else { return }
+            leaves = fetched
             usingWebVPN = api.usingWebVPN
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == loadGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录后查看请假记录。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -1260,6 +1272,8 @@ final class CampusAttendanceStore: ObservableObject {
     func toggleWebVPN() async {
         api.usingWebVPN.toggle()
         usingWebVPN = api.usingWebVPN
+        streams = []
+        leaves = []
         api.resetForLogout()
         await loadInitial(force: true)
     }

@@ -1463,6 +1463,9 @@ private struct TextbookNativeReaderSheet: View {
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var dragOffset: CGSize = .zero
     @State private var lastDragOffset: CGSize = .zero
+    @State private var canvasSize: CGSize = .zero
+    @State private var pageLoadTask: Task<Void, Never>?
+    @State private var pageLoadGeneration = 0
 
     private var bookTitle: String { book.title }
     private var lastPageKey: String { "xjtu.textbook.lastpage.\(ssno)" }
@@ -1512,6 +1515,10 @@ private struct TextbookNativeReaderSheet: View {
             .sheet(item: $webFallbackURL) { target in
                 SharedSessionWebSheet(url: target.url, title: bookTitle)
             }
+            .onDisappear {
+                pageLoadTask?.cancel()
+                pageLoadTask = nil
+            }
             .task {
                 await openBookAndLoadInitialPage()
             }
@@ -1553,35 +1560,111 @@ private struct TextbookNativeReaderSheet: View {
                 }
             }
         } else {
-            ZStack {
-                if let uiImage = currentImage {
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFit()
-                        .scaleEffect(zoomScale)
-                        .offset(dragOffset)
-                        .gesture(magnificationGesture)
-                        .simultaneousGesture(panGesture)
-                        .onTapGesture(count: 2) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                if zoomScale > 1.05 {
-                                    resetZoom()
-                                } else {
-                                    zoomScale = 2.2
-                                    lastZoomScale = 2.2
+            GeometryReader { geo in
+                ZStack {
+                    if let uiImage = currentImage {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFit()
+                            .scaleEffect(zoomScale)
+                            .offset(dragOffset)
+                            .gesture(magnificationGesture)
+                            .simultaneousGesture(panGesture(containerSize: geo.size))
+                            .onTapGesture(count: 2) {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    if zoomScale > 1.05 {
+                                        resetZoom()
+                                    } else {
+                                        zoomScale = 2.2
+                                        lastZoomScale = 2.2
+                                    }
                                 }
                             }
+                    }
+
+                    if isLoadingPage {
+                        ProgressView()
+                            .padding(14)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    }
+
+                    if let errorMessage, currentImage != nil {
+                        VStack {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(Color.campusOrange)
+                                Text(errorMessage)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.campusInk)
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
+                                Button("重试") {
+                                    pageLoadTask?.cancel()
+                                    let idx = currentIndex
+                                    pageLoadTask = Task { await loadPage(index: idx, forceReloadBook: false) }
+                                }
+                                .font(.caption.weight(.semibold))
+                                Button("网页") {
+                                    Task {
+                                        await textbookStore.prepareWebCookies()
+                                        let url = textbookStore.api.readerURL(for: book, resolvedSsno: ssno)
+                                        webFallbackURL = IdentifiableFallbackURL(url: url)
+                                    }
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            .padding(12)
+                            Spacer()
                         }
+                    }
+
+                    if zoomScale > 1.05 {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        resetZoom()
+                                    }
+                                } label: {
+                                    Label("复位缩放", systemImage: "arrow.down.right.and.arrow.up.left")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.campusInk)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .background(.ultraThinMaterial, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .padding(14)
+                            }
+                        }
+                    }
                 }
-                if isLoadingPage {
-                    ProgressView()
-                        .padding(14)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+                .contentShape(Rectangle())
+                .onAppear { canvasSize = geo.size }
+                .onChange(of: geo.size) { _, newSize in
+                    canvasSize = newSize
+                    dragOffset = clampedOffset(dragOffset, for: zoomScale, in: newSize)
+                    lastDragOffset = dragOffset
                 }
             }
-            .clipped()
-            .contentShape(Rectangle())
         }
+    }
+
+    private func clampedOffset(_ raw: CGSize, for scale: CGFloat, in container: CGSize) -> CGSize {
+        guard scale > 1.02, container.width > 0, container.height > 0 else { return .zero }
+        let maxX = max(0, (container.width * (scale - 1.0)) / 2.0)
+        let maxY = max(0, (container.height * (scale - 1.0)) / 2.0)
+        return CGSize(
+            width: min(maxX, max(-maxX, raw.width)),
+            height: min(maxY, max(-maxY, raw.height))
+        )
     }
 
     private var magnificationGesture: some Gesture {
@@ -1589,31 +1672,39 @@ private struct TextbookNativeReaderSheet: View {
             .onChanged { value in
                 let next = max(1.0, min(4.0, lastZoomScale * value))
                 zoomScale = next
+                dragOffset = clampedOffset(dragOffset, for: next, in: canvasSize)
             }
             .onEnded { _ in
                 lastZoomScale = zoomScale
                 if zoomScale <= 1.02 {
                     resetZoom()
+                } else {
+                    dragOffset = clampedOffset(dragOffset, for: zoomScale, in: canvasSize)
+                    lastDragOffset = dragOffset
                 }
             }
     }
 
-    private var panGesture: some Gesture {
+    private func panGesture(containerSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
                 guard zoomScale > 1.02 else { return }
-                dragOffset = CGSize(
+                let raw = CGSize(
                     width: lastDragOffset.width + value.translation.width,
                     height: lastDragOffset.height + value.translation.height
                 )
+                dragOffset = clampedOffset(raw, for: zoomScale, in: containerSize)
             }
             .onEnded { value in
                 if zoomScale > 1.02 {
                     lastDragOffset = dragOffset
                 } else {
-                    if value.translation.width < -55 {
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > 55, abs(dx) > abs(dy) * 1.4 else { return }
+                    if dx < 0 {
                         goToPage(currentIndex + 1)
-                    } else if value.translation.width > 55 {
+                    } else {
                         goToPage(currentIndex - 1)
                     }
                 }
@@ -1622,26 +1713,38 @@ private struct TextbookNativeReaderSheet: View {
 
     private func bottomControls(handle: TextbookBookHandle) -> some View {
         let sections = TextbookPaging.sectionStarts(pages: handle.pages)
+        let previewIndex = max(0, min(handle.pages.count - 1, isDraggingSlider ? Int(sliderValue.rounded()) : currentIndex))
+        let previewPage = handle.pages[previewIndex]
+
         return VStack(spacing: 10) {
             if sections.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(sections, id: \.typeIndex) { sec in
-                            let isCurrent = currentPage?.typeIndex == sec.typeIndex
-                            Button {
-                                goToPage(sec.pageIndex)
-                            } label: {
-                                Text(sec.typeName)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(isCurrent ? .white : Color.campusInk)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(isCurrent ? Color.campusOrange : Color.campusSurface, in: Capsule())
+                ScrollViewReader { secProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(sections, id: \.typeIndex) { sec in
+                                let isCurrent = currentPage?.typeIndex == sec.typeIndex
+                                Button {
+                                    goToPage(sec.pageIndex)
+                                } label: {
+                                    Text(sec.typeName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(isCurrent ? .white : Color.campusInk)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(isCurrent ? Color.campusOrange : Color.campusSurface, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .id(sec.typeIndex)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                    .onChange(of: currentPage?.typeIndex) { _, newType in
+                        guard let newType else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            secProxy.scrollTo(newType, anchor: .center)
                         }
                     }
-                    .padding(.horizontal, 16)
                 }
             }
 
@@ -1656,30 +1759,31 @@ private struct TextbookNativeReaderSheet: View {
                 .disabled(currentIndex <= 0)
 
                 VStack(spacing: 2) {
-                    let maxIdx = max(1, handle.pages.count - 1)
-                    Slider(
-                        value: Binding(
-                            get: { isDraggingSlider ? sliderValue : Double(currentIndex) },
-                            set: { sliderValue = $0 }
-                        ),
-                        in: 0...Double(maxIdx),
-                        step: 1
-                    ) { editing in
-                        isDraggingSlider = editing
-                        if !editing {
-                            goToPage(Int(sliderValue.rounded()))
+                    if handle.pages.count > 1 {
+                        Slider(
+                            value: Binding(
+                                get: { isDraggingSlider ? sliderValue : Double(currentIndex) },
+                                set: { sliderValue = $0 }
+                            ),
+                            in: 0...Double(handle.pages.count - 1),
+                            step: 1
+                        ) { editing in
+                            isDraggingSlider = editing
+                            if !editing {
+                                goToPage(Int(sliderValue.rounded()))
+                            }
                         }
+                        .tint(Color.campusOrange)
                     }
-                    .tint(Color.campusOrange)
 
                     HStack {
-                        Text(currentPage?.label ?? "")
+                        Text(previewPage.label)
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.campusInk)
+                            .foregroundStyle(isDraggingSlider ? Color.campusOrange : Color.campusInk)
                         Spacer()
-                        Text("\(currentIndex + 1) / \(handle.pages.count)")
+                        Text("\(previewIndex + 1) / \(handle.pages.count)")
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(Color.campusMuted)
+                            .foregroundStyle(isDraggingSlider ? Color.campusOrange : Color.campusMuted)
                     }
                 }
 
@@ -1709,18 +1813,23 @@ private struct TextbookNativeReaderSheet: View {
         guard let handle, !handle.pages.isEmpty else { return }
         let clamped = max(0, min(handle.pages.count - 1, target))
         guard clamped != currentIndex || currentImage == nil else { return }
+        pageLoadTask?.cancel()
         currentIndex = clamped
         sliderValue = Double(clamped)
         UserDefaults.standard.set(clamped, forKey: lastPageKey)
         resetZoom()
-        Task { await loadPage(index: clamped, forceReloadBook: false) }
+        pageLoadTask = Task { await loadPage(index: clamped, forceReloadBook: false) }
     }
 
     private func openBookAndLoadInitialPage() async {
+        pageLoadTask?.cancel()
+        pageLoadGeneration += 1
+        let gen = pageLoadGeneration
         isOpeningBook = true
         errorMessage = nil
         do {
             let opened = try await textbookStore.api.openBook(ssno: ssno)
+            guard gen == pageLoadGeneration else { return }
             textbookStore.syncUsingWebVPN()
             handle = opened
             let saved = UserDefaults.standard.integer(forKey: lastPageKey)
@@ -1730,8 +1839,11 @@ private struct TextbookNativeReaderSheet: View {
             isOpeningBook = false
             await loadPage(index: startIdx, forceReloadBook: false)
         } catch where CampusAPI.isCancellationError(error) {
-            isOpeningBook = false
+            if gen == pageLoadGeneration {
+                isOpeningBook = false
+            }
         } catch {
+            guard gen == pageLoadGeneration else { return }
             isOpeningBook = false
             errorMessage = error.localizedDescription
         }
@@ -1743,22 +1855,32 @@ private struct TextbookNativeReaderSheet: View {
             return
         }
         guard let activeHandle = handle, index >= 0, index < activeHandle.pages.count else { return }
+        pageLoadGeneration += 1
+        let gen = pageLoadGeneration
         isLoadingPage = true
         errorMessage = nil
         let targetPage = activeHandle.pages[index]
         do {
             let (data, refreshed) = try await textbookStore.api.fetchPageImageData(handle: activeHandle, page: targetPage)
+            guard gen == pageLoadGeneration else { return }
             if let refreshed {
                 handle = refreshed
             }
-            if index == currentIndex, let img = UIImage(data: data) {
-                currentImage = img
+            if index == currentIndex {
+                if let img = UIImage(data: data) {
+                    currentImage = img
+                } else {
+                    errorMessage = "当前页面图像解析失败，请点击重试或切换网页阅读。"
+                }
             }
             isLoadingPage = false
             prefetchNeighbors(handle: refreshed ?? activeHandle, around: index)
         } catch where CampusAPI.isCancellationError(error) {
-            isLoadingPage = false
+            if gen == pageLoadGeneration {
+                isLoadingPage = false
+            }
         } catch {
+            guard gen == pageLoadGeneration else { return }
             isLoadingPage = false
             if currentIndex == index {
                 errorMessage = error.localizedDescription

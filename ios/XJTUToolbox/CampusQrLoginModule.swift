@@ -107,7 +107,7 @@ private final class QrLoginRedirectDelegate: NSObject, URLSessionDataDelegate {
 // MARK: - CAS QR Login Service
 
 @MainActor
-final class CampusQrLoginService {
+final class CampusQrLoginService: ObservableObject {
     private static let host = "login.xjtu.edu.cn"
     /// CAS QR endpoints require the UA to end with " SuperApp"; this does not affect TGC binding.
     private static let superAppUA = CampusHTTPConstants.userAgent + " SuperApp"
@@ -145,6 +145,8 @@ final class CampusQrLoginService {
             idToken = try await fetchIdToken()
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             return .loginRequired
+        } catch where CampusAPI.isCancellationError(error) {
+            return .failed("操作已取消")
         } catch {
             return .failed("获取登录状态失败：\(error.localizedDescription)")
         }
@@ -180,6 +182,8 @@ final class CampusQrLoginService {
             }
 
             return .scanned(ticket: ticket)
+        } catch where CampusAPI.isCancellationError(error) {
+            return .failed("操作已取消")
         } catch {
             return .failed("通知电脑端失败：\(error.localizedDescription)")
         }
@@ -194,6 +198,8 @@ final class CampusQrLoginService {
             idToken = try await fetchIdToken()
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             return .loginRequired
+        } catch where CampusAPI.isCancellationError(error) {
+            return .failed("操作已取消")
         } catch {
             return .failed("获取登录状态失败：\(error.localizedDescription)")
         }
@@ -237,6 +243,8 @@ final class CampusQrLoginService {
             }
             let message = (obj["message"] as? String)?.nilIfBlank ?? "确认未成功"
             return .failed(message)
+        } catch where CampusAPI.isCancellationError(error) {
+            return .failed("操作已取消")
         } catch {
             return .failed("授权请求失败：\(error.localizedDescription)")
         }
@@ -300,6 +308,7 @@ private struct CasQrCameraScannerView: UIViewControllerRepresentable {
         private let sessionQueue = DispatchQueue(label: "cn.xjtu.toolbox.casqr.session")
         private var previewLayer: AVCaptureVideoPreviewLayer?
         private var didEmit = false
+        private var isSessionConfigured = false
         private var lastInvalidRejectAt: Date = .distantPast
         private let messageLabel = UILabel()
 
@@ -323,6 +332,17 @@ private struct CasQrCameraScannerView: UIViewControllerRepresentable {
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             previewLayer?.frame = view.bounds
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            if isSessionConfigured && !didEmit {
+                sessionQueue.async { [session] in
+                    if !session.isRunning {
+                        session.startRunning()
+                    }
+                }
+            }
         }
 
         override func viewWillDisappear(_ animated: Bool) {
@@ -354,20 +374,28 @@ private struct CasQrCameraScannerView: UIViewControllerRepresentable {
         }
 
         private func setupSession() {
+            guard !isSessionConfigured else { return }
             guard let device = AVCaptureDevice.default(for: .video),
-                  let input = try? AVCaptureDeviceInput(device: device),
-                  session.canAddInput(input) else {
+                  let input = try? AVCaptureDeviceInput(device: device) else {
+                messageLabel.text = "当前设备无法启用摄像头扫码，请使用下方链接粘贴。"
+                return
+            }
+            let output = AVCaptureMetadataOutput()
+            session.beginConfiguration()
+            guard session.canAddInput(input), session.canAddOutput(output) else {
+                session.commitConfiguration()
                 messageLabel.text = "当前设备无法启用摄像头扫码，请使用下方链接粘贴。"
                 return
             }
             session.addInput(input)
-            let output = AVCaptureMetadataOutput()
-            guard session.canAddOutput(output) else { return }
             session.addOutput(output)
             output.setMetadataObjectsDelegate(self, queue: .main)
             if output.availableMetadataObjectTypes.contains(.qr) {
                 output.metadataObjectTypes = [.qr]
             }
+            session.commitConfiguration()
+            isSessionConfigured = true
+
             let preview = AVCaptureVideoPreviewLayer(session: session)
             preview.videoGravity = .resizeAspectFill
             preview.frame = view.bounds
@@ -376,7 +404,9 @@ private struct CasQrCameraScannerView: UIViewControllerRepresentable {
             messageLabel.isHidden = true
 
             sessionQueue.async { [session] in
-                session.startRunning()
+                if !session.isRunning {
+                    session.startRunning()
+                }
             }
         }
 
@@ -414,7 +444,7 @@ private struct CasQrCameraScannerView: UIViewControllerRepresentable {
 
 struct CampusQrLoginView: View {
     @EnvironmentObject private var store: CampusStore
-    @State private var service = CampusQrLoginService()
+    @StateObject private var service = CampusQrLoginService()
     @State private var phase: Phase = .scanning
     @State private var scanSessionID = UUID()
     @State private var manualLink = ""
@@ -745,6 +775,7 @@ struct CampusQrLoginView: View {
         let result = await service.markScanned(rawCode: rawCode) {
             try await store.inbox.api.ensureIdToken()
         }
+        guard !Task.isCancelled else { return }
         switch result {
         case .scanned(let resolvedTicket):
             phase = .awaitingConfirm(ticket: resolvedTicket)
@@ -766,6 +797,7 @@ struct CampusQrLoginView: View {
         let result = await service.confirmAuth(ticket: ticket) {
             try await store.inbox.api.ensureIdToken()
         }
+        guard !Task.isCancelled else { return }
         switch result {
         case .success:
             UINotificationFeedbackGenerator().notificationOccurred(.success)

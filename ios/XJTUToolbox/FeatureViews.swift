@@ -82,11 +82,18 @@ struct GradeView: View {
         return result.sorted(by: >)
     }
 
+    private var effectiveSelectedTerm: String {
+        if selectedTerm != "ALL" && !availableTerms.contains(selectedTerm) {
+            return "ALL"
+        }
+        return selectedTerm
+    }
+
     private var termScopedGrades: [Grade] {
-        if selectedTerm == "ALL" {
+        if effectiveSelectedTerm == "ALL" {
             return store.grades
         }
-        return store.grades.filter { $0.termCode == selectedTerm }
+        return store.grades.filter { $0.termCode == effectiveSelectedTerm }
     }
 
     private var displayedGrades: [Grade] {
@@ -143,7 +150,7 @@ struct GradeView: View {
 
                 HStack {
                     SectionTitle(
-                        title: selectedTerm == "ALL" ? "全部课程成绩" : XjtuBellTime.displayTerm(selectedTerm),
+                        title: effectiveSelectedTerm == "ALL" ? "全部课程成绩" : XjtuBellTime.displayTerm(effectiveSelectedTerm),
                         subtitle: "共 \(displayedGrades.count) 门 · \(totalCredits.formatted()) 学分"
                     )
                     Spacer()
@@ -168,10 +175,12 @@ struct GradeView: View {
                             isExpanded: expandedIds.contains(grade.id),
                             jwappScore: store.jwappScore,
                             onToggle: {
-                                if expandedIds.contains(grade.id) {
-                                    expandedIds.remove(grade.id)
-                                } else {
-                                    expandedIds.insert(grade.id)
+                                withAnimation(.snappy(duration: 0.22)) {
+                                    if expandedIds.contains(grade.id) {
+                                        expandedIds.remove(grade.id)
+                                    } else {
+                                        expandedIds.insert(grade.id)
+                                    }
                                 }
                             }
                         )
@@ -226,11 +235,16 @@ struct GradeView: View {
         .sheet(isPresented: $showSimulator) {
             GpaSimulatorSheet(grades: store.grades)
         }
+        .onChange(of: availableTerms) { _, newTerms in
+            if selectedTerm != "ALL" && !newTerms.contains(selectedTerm) {
+                selectedTerm = "ALL"
+            }
+        }
     }
 
     private var summaryHeaderCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(selectedTerm == "ALL" ? "全部学期成绩" : XjtuBellTime.displayTerm(selectedTerm))
+            Text(effectiveSelectedTerm == "ALL" ? "全部学期成绩" : XjtuBellTime.displayTerm(effectiveSelectedTerm))
                 .font(.subheadline)
                 .foregroundStyle(Color.white.opacity(0.86))
 
@@ -279,7 +293,7 @@ struct GradeView: View {
     }
 
     private func termChip(label: String, value: String) -> some View {
-        let active = selectedTerm == value
+        let active = effectiveSelectedTerm == value
         return Button {
             selectedTerm = value
         } label: {
@@ -358,18 +372,18 @@ private struct GradeItemCard: View {
                         }
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Color.campusInk)
+                    }
 
-                        let tags = [
-                            grade.category.isEmpty ? nil : grade.category,
-                            grade.examProp.isEmpty ? nil : grade.examProp,
-                            grade.courseCode.isEmpty ? nil : "课程号 \(grade.courseCode)"
-                        ].compactMap { $0 }
+                    let tags = [
+                        grade.category.isEmpty ? nil : grade.category,
+                        grade.examProp.isEmpty ? nil : grade.examProp,
+                        grade.courseCode.isEmpty ? nil : "课程号 \(grade.courseCode)"
+                    ].compactMap { $0 }
 
-                        if !tags.isEmpty {
-                            Text(tags.joined(separator: " · "))
-                                .font(.caption2)
-                                .foregroundStyle(Color.campusMuted)
-                        }
+                    if !tags.isEmpty {
+                        Text(tags.joined(separator: " · "))
+                            .font(.caption2)
+                            .foregroundStyle(Color.campusMuted)
                     }
 
                     switch breakdownState {
@@ -410,10 +424,22 @@ private struct GradeItemCard: View {
                         }
                         .padding(10)
                         .background(Color.campusBlue.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
-                    case .empty(let msg), .failed(let msg):
+                    case .empty(let msg):
                         Text(msg)
                             .font(.caption2)
                             .foregroundStyle(Color.campusMuted)
+                    case .failed(let msg):
+                        HStack(spacing: 8) {
+                            Text(msg)
+                                .font(.caption2)
+                                .foregroundStyle(Color.campusMuted)
+                            Spacer(minLength: 4)
+                            Button("重试") {
+                                Task { await jwappScore.loadBreakdown(for: grade) }
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.campusBlue)
+                        }
                     case nil:
                         Button {
                             Task { await jwappScore.loadBreakdown(for: grade) }

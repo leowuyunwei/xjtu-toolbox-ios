@@ -899,13 +899,17 @@ final class DzpzTranscriptAPI {
         SessionCookieVault.save(SessionCookieVault.promoteSessionCookies(all))
     }
 
-    private static func todayCampusString() -> String {
+    private static let todayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.calendar = ExamCountdown.campusCalendar
         f.timeZone = ExamCountdown.campusCalendar.timeZone
         f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: .now)
+        return f
+    }()
+
+    private static func todayCampusString() -> String {
+        todayFormatter.string(from: .now)
     }
 
     private static func scalarString(_ any: Any?) -> String? {
@@ -1005,12 +1009,15 @@ final class DzTranscriptStore: ObservableObject {
 
     func generate(option: TranscriptTypeOption) async {
         guard !isGenerating else { return }
+        let gen = loadGeneration
         isGenerating = true
         errorMessage = nil
         requiresLogin = false
         defer {
-            isGenerating = false
-            progressText = nil
+            if gen == loadGeneration {
+                isGenerating = false
+                progressText = nil
+            }
         }
 
         do {
@@ -1020,6 +1027,7 @@ final class DzTranscriptStore: ObservableObject {
                 ctx = cached
             } else {
                 let loaded = try await api.loadCreateForm(workflowId: DzpzTranscriptAPI.undergradWorkflowId)
+                guard gen == loadGeneration else { return }
                 formContext = loaded
                 typeOptions = loaded.typeOptions
                 ctx = loaded
@@ -1027,9 +1035,13 @@ final class DzTranscriptStore: ObservableObject {
 
             progressText = "2/6 查询学籍与模板信息…"
             let linkage = try await api.getLinkageData(ctx: ctx, typeValue: option.id)
+            guard gen == loadGeneration else { return }
 
             progressText = "3/6 创建电子凭证申请单…"
+            // Clear cached form context immediately before consuming it so mid-workflow failures never reuse a stale token.
+            formContext = nil
             let draft = try await api.submitCreate(ctx: ctx, linkage: linkage, typeValue: option.id)
+            guard gen == loadGeneration else { return }
 
             progressText = "4/6 正在生成官方签章成绩单…"
             try await api.generatePreviewPdf(
@@ -1037,25 +1049,29 @@ final class DzTranscriptStore: ObservableObject {
                 typeValue: option.id,
                 requestId: draft.requestId
             )
+            guard gen == loadGeneration else { return }
 
             progressText = "5/6 确认签章并获取下载地址…"
             let forwarded = try await api.reloadAndForward(ctx: ctx, firstResult: draft, typeValue: option.id)
+            guard gen == loadGeneration else { return }
             let dl = try await api.getDownloadInfo(secondResult: forwarded)
+            guard gen == loadGeneration else { return }
 
             progressText = "6/6 下载官方 PDF 文件…"
             let pdfData = try await api.downloadPdf(url: dl.downloadUrl)
+            guard gen == loadGeneration else { return }
 
             let saved = try savePDF(data: pdfData, optionName: option.name)
             reloadSavedFiles()
-            // Refresh cached form context tokens for subsequent runs
-            formContext = nil
             previewFile = saved
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == loadGeneration else { return }
             requiresLogin = true
             errorMessage = "电子凭证会话已过期，请先完成统一身份认证。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }

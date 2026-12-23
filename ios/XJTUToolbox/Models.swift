@@ -669,6 +669,7 @@ final class CampusStore: ObservableObject {
     @Published var statusMessage: String?
 
     private var activeRefreshTask: Task<Void, Never>?
+    private var activeRefreshToken: UUID?
     private var keepAliveLoopTask: Task<Void, Never>?
     private var lastKeepAliveAt: Date?
     private var authGeneration = 0
@@ -1017,11 +1018,13 @@ final class CampusStore: ObservableObject {
         authGeneration += 1
         activeRefreshTask?.cancel()
         activeRefreshTask = nil
+        activeRefreshToken = nil
         isLoading = false
         isSyncingAfterLogin = false
         await api.clearAllSessionData()
         lms.resetForLogout()
         library.resetForLogout()
+        emptyRoom.resetForLogout()
         card.resetForLogout()
         evaluation.resetForLogout()
         inbox.resetForLogout()
@@ -1139,10 +1142,15 @@ final class CampusStore: ObservableObject {
             }
         }
 
+        let token = UUID()
+        activeRefreshToken = token
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.performRefresh()
-            self.activeRefreshTask = nil
+            if self.activeRefreshToken == token {
+                self.activeRefreshTask = nil
+                self.activeRefreshToken = nil
+            }
         }
         activeRefreshTask = task
         await task.value

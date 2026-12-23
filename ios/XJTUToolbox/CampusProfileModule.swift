@@ -484,6 +484,7 @@ final class CampusProfileStore: ObservableObject {
     let api = CampusProfileAPI()
     private let defaultsKey = "xjtu.profile.snapshot.v1"
     private let cacheTTLSeconds: TimeInterval = 6 * 3600
+    private var loadGeneration = 0
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
         didSet { api.onAttemptSilentCasRenewal = onAttemptSilentCasRenewal }
@@ -503,24 +504,33 @@ final class CampusProfileStore: ObservableObject {
         if !force, let current = profile, Date().timeIntervalSince(current.fetchedAt) < cacheTTLSeconds {
             return
         }
-        guard !isLoading else { return }
+        if !force && isLoading { return }
+        loadGeneration += 1
+        let gen = loadGeneration
         isLoading = true
         if !silent {
             errorMessage = nil
         }
         requiresLogin = false
-        defer { isLoading = false }
+        defer {
+            if gen == loadGeneration {
+                isLoading = false
+            }
+        }
 
         do {
             let fresh = try await api.fetchProfile()
+            guard gen == loadGeneration else { return }
             profile = fresh
             saveProfileSnapshot(fresh)
 
             if let data = await api.fetchAvatarData(urlString: fresh.pictureUrl) {
+                guard gen == loadGeneration else { return }
                 avatarImageData = data
                 try? data.write(to: avatarCacheURL, options: .atomic)
             }
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == loadGeneration else { return }
             if !silent {
                 requiresLogin = true
                 errorMessage = "请先登录统一身份认证后查看学籍档案。"
@@ -528,6 +538,7 @@ final class CampusProfileStore: ObservableObject {
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             if !silent {
                 errorMessage = error.localizedDescription
             }
@@ -535,6 +546,7 @@ final class CampusProfileStore: ObservableObject {
     }
 
     func resetForLogout() {
+        loadGeneration += 1
         api.resetForLogout()
         profile = nil
         avatarImageData = nil

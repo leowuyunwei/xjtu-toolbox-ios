@@ -1629,6 +1629,7 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
         private let sessionQueue = DispatchQueue(label: "cn.xjtu.toolbox.qr.session")
         private var previewLayer: AVCaptureVideoPreviewLayer?
         private var didEmit = false
+        private var isSessionConfigured = false
         private var lastInvalidRejectAt: Date = .distantPast
         private let messageLabel = UILabel()
 
@@ -1652,6 +1653,17 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             previewLayer?.frame = view.bounds
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            if isSessionConfigured && !didEmit {
+                sessionQueue.async { [session] in
+                    if !session.isRunning {
+                        session.startRunning()
+                    }
+                }
+            }
         }
 
         override func viewWillDisappear(_ animated: Bool) {
@@ -1680,20 +1692,28 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
         }
 
         private func setupSession() {
+            guard !isSessionConfigured else { return }
             guard let device = AVCaptureDevice.default(for: .video),
-                  let input = try? AVCaptureDeviceInput(device: device),
-                  session.canAddInput(input) else {
+                  let input = try? AVCaptureDeviceInput(device: device) else {
+                messageLabel.text = "当前设备无法启用摄像头扫码，请使用下方输入框。"
+                return
+            }
+            let output = AVCaptureMetadataOutput()
+            session.beginConfiguration()
+            guard session.canAddInput(input), session.canAddOutput(output) else {
+                session.commitConfiguration()
                 messageLabel.text = "当前设备无法启用摄像头扫码，请使用下方输入框。"
                 return
             }
             session.addInput(input)
-            let output = AVCaptureMetadataOutput()
-            guard session.canAddOutput(output) else { return }
             session.addOutput(output)
             output.setMetadataObjectsDelegate(self, queue: .main)
             if output.availableMetadataObjectTypes.contains(.qr) {
                 output.metadataObjectTypes = [.qr]
             }
+            session.commitConfiguration()
+            isSessionConfigured = true
+
             let preview = AVCaptureVideoPreviewLayer(session: session)
             preview.videoGravity = .resizeAspectFill
             preview.frame = view.bounds
@@ -1702,7 +1722,9 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
             messageLabel.isHidden = true
 
             sessionQueue.async { [session] in
-                session.startRunning()
+                if !session.isRunning {
+                    session.startRunning()
+                }
             }
         }
 

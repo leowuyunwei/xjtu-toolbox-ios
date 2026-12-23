@@ -83,6 +83,12 @@ struct WeeklyScheduleGridView: View {
         let dates = weekDates
         let cal = ExamCountdown.campusCalendar
         let isSummer = dates.first.flatMap { $0 }.map { XjtuBellTime.isSummerTime(now: $0) } ?? XjtuBellTime.isSummerTime()
+        let uniqueCourseCount = Set(courses.map { $0.courseCode.isEmpty ? $0.name : $0.courseCode }).count
+        let totalSections = courses.reduce(0) { acc, c in
+            let s = min(max(1, c.start), sectionCount)
+            let e = min(max(s, c.end), sectionCount)
+            return acc + (e - s + 1)
+        }
 
         VStack(spacing: 0) {
             // Day-of-week header
@@ -237,7 +243,22 @@ struct WeeklyScheduleGridView: View {
             }
             .frame(height: CGFloat(sectionCount) * rowHeight)
             .padding(.horizontal, 6)
-            .padding(.bottom, 8)
+            .padding(.bottom, 6)
+
+            Divider()
+
+            HStack {
+                Text("本周共 \(uniqueCourseCount) 门课 · \(totalSections) 节")
+                    .font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(Color.campusMuted)
+                Spacer()
+                Text(isSummer ? "夏季作息" : "冬季作息")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.campusMuted)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.campusSurface)
         }
         .campusCard()
     }

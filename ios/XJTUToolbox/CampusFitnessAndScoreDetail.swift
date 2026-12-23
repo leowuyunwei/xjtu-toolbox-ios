@@ -1200,12 +1200,14 @@ final class JwappScoreStore: ObservableObject {
 
     let api = JwappScoreAPI()
     private var cachedRefs: [JwappScoreRef] = []
+    private var generation = 0
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
         didSet { api.onAttemptSilentCasRenewal = onAttemptSilentCasRenewal }
     }
 
     func resetForLogout() {
+        generation += 1
         api.resetForLogout()
         cachedRefs = []
         detailsByGradeId = [:]
@@ -1214,27 +1216,33 @@ final class JwappScoreStore: ObservableObject {
     func loadBreakdown(for grade: Grade) async {
         if case .loaded = detailsByGradeId[grade.id] { return }
         if case .loading = detailsByGradeId[grade.id] { return }
+        let gen = generation
         detailsByGradeId[grade.id] = .loading
 
         do {
             if cachedRefs.isEmpty {
-                cachedRefs = try await api.fetchAllScoreRefs()
+                let fetchedRefs = try await api.fetchAllScoreRefs()
+                guard gen == generation else { return }
+                cachedRefs = fetchedRefs
             }
             guard let ref = matchRef(for: grade) else {
                 detailsByGradeId[grade.id] = .empty("移动教务中暂未收录该课程的分项成绩。")
                 return
             }
             let items = try await api.fetchScoreDetail(scoreId: ref.id)
+            guard gen == generation else { return }
             if items.isEmpty {
                 detailsByGradeId[grade.id] = .empty("该课程暂无多维分项明细。")
             } else {
                 detailsByGradeId[grade.id] = .loaded(items)
             }
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == generation else { return }
             detailsByGradeId[grade.id] = .failed("移动教务会话暂未就绪，请刷新后重试。")
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == generation else { return }
             detailsByGradeId[grade.id] = .failed(error.localizedDescription)
         }
     }

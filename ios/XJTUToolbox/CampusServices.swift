@@ -254,6 +254,18 @@ final class EmptyRoomStore: ObservableObject {
         return cdnRooms
     }
 
+    func resetForLogout() {
+        cdnLoadGeneration += 1
+        directLoadGeneration += 1
+        directRooms = []
+        directCampuses = []
+        directBuildings = []
+        requiresLoginForFullDay = false
+        fullDayProgress = nil
+        isLoading = false
+        errorMessage = nil
+    }
+
     func selectCampus(_ campus: String) {
         selectedCampus = campus
         let list = EmptyRoomCatalog.buildingsByCampus[campus] ?? []
@@ -1870,7 +1882,7 @@ final class LmsStore: ObservableObject {
             guard gen == sessionGeneration else { return }
             courses = fetchedCourses
             isAuthenticated = true
-            let merged = await collectMergedPendingDDLs(courses: fetchedCourses)
+            let merged = await collectMergedPendingDDLs(courses: fetchedCourses, generation: gen)
             guard gen == sessionGeneration else { return }
             todos = merged
             saveCache()
@@ -1904,28 +1916,35 @@ final class LmsStore: ObservableObject {
 
     func refreshAll() async {
         guard !isLoading else { return }
+        let gen = sessionGeneration
         isLoading = true
         errorMessage = nil
         defer {
-            isLoading = false
-            isScanningDeadlines = false
+            if gen == sessionGeneration {
+                isLoading = false
+                isScanningDeadlines = false
+            }
         }
 
         do {
             // 1. Courses endpoint is the authoritative LMS authentication probe.
             let fetchedCourses = try await fetchCoursesWithSilentRenewal()
+            guard gen == sessionGeneration else { return }
             courses = fetchedCourses
             isAuthenticated = true
             saveCache()
             await onPersistCookies?()
+            guard gen == sessionGeneration else { return }
 
             // 2. Collect pending DDLs from BOTH `/api/todos` (exams/tests/todos) and newest-term course homeworks!
             isScanningDeadlines = true
-            let merged = await collectMergedPendingDDLs(courses: fetchedCourses)
+            let merged = await collectMergedPendingDDLs(courses: fetchedCourses, generation: gen)
+            guard gen == sessionGeneration else { return }
             todos = merged
             saveCache()
             await onPersistCookies?()
         } catch let error as CampusAPIError {
+            guard gen == sessionGeneration else { return }
             switch error {
             case .loginRequired, .authenticationFailure:
                 isAuthenticated = false
@@ -1936,19 +1955,21 @@ final class LmsStore: ObservableObject {
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == sessionGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     /// Mirrors Android `LmsDueCollector`: merges server `/api/todos` (which includes online exams/tests)
     /// with unsubmitted homework deadlines scanned from the newest semester's courses.
-    private func collectMergedPendingDDLs(courses: [LmsCourseItem]) async -> [LmsTodoItem] {
+    private func collectMergedPendingDDLs(courses: [LmsCourseItem], generation: Int) async -> [LmsTodoItem] {
         var byKey: [String: LmsTodoItem] = [:]
         let now = Date()
         let recentPastCutoff = now.addingTimeInterval(-24 * 3600)
 
         // Source A: `/api/todos?no-intercept=true` (non-fatal if empty or temporarily unavailable)
         if let serverTodos = try? await api.fetchTodos() {
+            guard generation == sessionGeneration else { return [] }
             for item in serverTodos {
                 let key = "\(item.courseId)-\(item.activityId)"
                 byKey[key] = item
@@ -1958,8 +1979,11 @@ final class LmsStore: ObservableObject {
         // Source B: Scan newest semester's courses for open homework/exam deadlines not yet submitted
         let targetCourses = LmsCourseItem.newestTermCourses(courses)
         for course in targetCourses {
+            guard generation == sessionGeneration else { return [] }
             guard let acts = try? await api.fetchCourseActivities(courseId: course.id) else { continue }
+            guard generation == sessionGeneration else { return [] }
             for act in acts {
+                guard generation == sessionGeneration else { return [] }
                 guard !act.isClosed, act.type == "homework" || act.type == "exam" else { continue }
                 guard let rawDue = act.effectiveDueString,
                       let dueDate = LmsTimeFormatter.parseInstant(rawDue),
@@ -1971,6 +1995,7 @@ final class LmsStore: ObservableObject {
                 if act.type == "homework" {
                     // Check real submission count so submitted homeworks are excluded from pending DDLs
                     let submitCount = (try? await api.fetchUserSubmitCount(activityId: act.id)) ?? 0
+                    guard generation == sessionGeneration else { return [] }
                     if submitCount > 0 { continue }
                 }
 

@@ -213,6 +213,35 @@ enum CampusTheme {
     static func glowColor(for phase: DayPhase = DayPhase.current()) -> Color {
         Color(uiColor: palette(for: phase).glow)
     }
+
+    static func makeTabBarAppearance(for phase: DayPhase) -> (appearance: UITabBarAppearance, selectedColor: UIColor, normalColor: UIColor) {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithOpaqueBackground()
+
+        let barBackground = dynamicTabBar
+        let normalColor = dynamicTabItem
+        let selectedColor = dynamic(
+            light: { palette(for: phase).accent },
+            dark: { palette(for: phase).accentDark }
+        )
+
+        appearance.backgroundColor = barBackground
+        appearance.shadowColor = .clear
+        appearance.shadowImage = UIImage()
+
+        for itemAppearance in [
+            appearance.stackedLayoutAppearance,
+            appearance.inlineLayoutAppearance,
+            appearance.compactInlineLayoutAppearance
+        ] {
+            itemAppearance.normal.iconColor = normalColor
+            itemAppearance.normal.titleTextAttributes = [.foregroundColor: normalColor]
+            itemAppearance.selected.iconColor = selectedColor
+            itemAppearance.selected.titleTextAttributes = [.foregroundColor: selectedColor]
+        }
+
+        return (appearance, selectedColor, normalColor)
+    }
 }
 
 // MARK: - Appearance Preference & Theme Store
@@ -299,11 +328,38 @@ final class ThemeStore: ObservableObject {
         case .light: style = .light
         case .dark: style = .dark
         }
+        let barStyle = CampusTheme.makeTabBarAppearance(for: phase)
+        let proxy = UITabBar.appearance()
+        proxy.standardAppearance = barStyle.appearance
+        proxy.scrollEdgeAppearance = barStyle.appearance
+        proxy.shadowImage = UIImage()
+        proxy.unselectedItemTintColor = barStyle.normalColor
+        proxy.tintColor = barStyle.selectedColor
+
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows where window.overrideUserInterfaceStyle != style {
-                window.overrideUserInterfaceStyle = style
+            for window in windowScene.windows {
+                if window.overrideUserInterfaceStyle != style {
+                    window.overrideUserInterfaceStyle = style
+                }
+                Self.updateTabBars(in: window, using: barStyle)
             }
+        }
+    }
+
+    private static func updateTabBars(
+        in view: UIView,
+        using barStyle: (appearance: UITabBarAppearance, selectedColor: UIColor, normalColor: UIColor)
+    ) {
+        if let tabBar = view as? UITabBar {
+            tabBar.standardAppearance = barStyle.appearance
+            tabBar.scrollEdgeAppearance = barStyle.appearance
+            tabBar.shadowImage = UIImage()
+            tabBar.unselectedItemTintColor = barStyle.normalColor
+            tabBar.tintColor = barStyle.selectedColor
+        }
+        for subview in view.subviews {
+            updateTabBars(in: subview, using: barStyle)
         }
     }
 }

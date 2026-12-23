@@ -565,6 +565,7 @@ final class CampusCardStore: ObservableObject {
 
     private var currentPage = 1
     private let pageSize = 30
+    private var refreshGeneration = 0
     private static let infoCacheKey = "campus.card.info.v1"
     private static let txCacheKey = "campus.card.tx.v1"
 
@@ -592,6 +593,7 @@ final class CampusCardStore: ObservableObject {
     }
 
     func resetForLogout() {
+        refreshGeneration += 1
         cardInfo = nil
         transactions = []
         totalCount = 0
@@ -605,44 +607,61 @@ final class CampusCardStore: ObservableObject {
     }
 
     func refresh() async {
-        guard !isLoading else { return }
+        refreshGeneration += 1
+        let gen = refreshGeneration
+        let targetRange = selectedRange
         isLoading = true
+        isLoadingMore = false
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if gen == refreshGeneration {
+                isLoading = false
+            }
+        }
 
         do {
             let info = try await api.fetchCardInfo()
+            guard gen == refreshGeneration else { return }
             cardInfo = info
             if let d = try? JSONEncoder().encode(info) {
                 UserDefaults.standard.set(d, forKey: Self.infoCacheKey)
             }
 
-            let (start, end) = dateBounds(for: selectedRange)
-            currentPage = 1
+            let (start, end) = dateBounds(for: targetRange)
             let res = try await api.fetchTransactions(startDate: start, endDate: end, page: 1, pageSize: pageSize)
+            guard gen == refreshGeneration else { return }
+            currentPage = 1
             totalCount = res.total
             transactions = res.items
             if let td = try? JSONEncoder().encode(res.items) {
                 UserDefaults.standard.set(td, forKey: Self.txCacheKey)
             }
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == refreshGeneration else { return }
             errorMessage = "请先登录统一身份认证以同步校园卡实时数据。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == refreshGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func loadMore() async {
         guard !isLoading, !isLoadingMore, canLoadMore else { return }
+        let gen = refreshGeneration
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        defer {
+            if gen == refreshGeneration {
+                isLoadingMore = false
+            }
+        }
 
         let nextPage = currentPage + 1
         let (start, end) = dateBounds(for: selectedRange)
         do {
             let res = try await api.fetchTransactions(startDate: start, endDate: end, page: nextPage, pageSize: pageSize)
+            guard gen == refreshGeneration else { return }
             currentPage = nextPage
             totalCount = res.total
             let existingIds = Set(transactions.map(\.id))
@@ -650,6 +669,7 @@ final class CampusCardStore: ObservableObject {
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == refreshGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -667,14 +687,19 @@ final class CampusCardStore: ObservableObject {
 struct PaymentBarcodeSheet: View {
     @ObservedObject var card: CampusCardStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var barcodeText: String?
+    @State private var barcodeImage: UIImage?
+    @State private var lastRefreshedAt: Date?
     @State private var vouchers: [CampusPaymentVoucher] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var showDigits = false
     @State private var previousBrightness: CGFloat?
     @State private var refreshLoopTask: Task<Void, Never>?
+
+    private static let sharedCIContext = CIContext()
 
     var body: some View {
         NavigationStack {
@@ -693,10 +718,10 @@ struct PaymentBarcodeSheet: View {
                             }
                         }
 
-                        if isLoading && barcodeText == nil {
+                        if isLoading && barcodeImage == nil {
                             ProgressView("正在生成付款码…")
                                 .frame(height: 120)
-                        } else if let barcodeText, let img = Self.renderCode128(text: barcodeText) {
+                        } else if let barcodeText, let img = barcodeImage {
                             Image(uiImage: img)
                                 .interpolation(.none)
                                 .resizable()
@@ -710,12 +735,20 @@ struct PaymentBarcodeSheet: View {
                             Button {
                                 showDigits.toggle()
                             } label: {
-                                Text(showDigits ? Self.formattedDigits(barcodeText) : "点击查看付款码数字（每 55 秒自动刷新）")
+                                Text(showDigits ? Self.formattedDigits(barcodeText) : "点击查看付款码数字")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(Color.campusMuted)
                             }
                             .buttonStyle(.plain)
-                        } else if let errorMessage {
+
+                            if let lastRefreshedAt {
+                                Text("更新于 \(lastRefreshedAt.formatted(date: .omitted, time: .standard)) · 每 55 秒自动刷新")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(Color.campusMuted)
+                            }
+                        }
+
+                        if let errorMessage {
                             InlineMessage(text: errorMessage, icon: "exclamationmark.triangle.fill")
                         }
 
@@ -781,17 +814,38 @@ struct PaymentBarcodeSheet: View {
                 }
             }
             .onAppear {
-                previousBrightness = UIScreen.main.brightness
+                if previousBrightness == nil {
+                    previousBrightness = UIScreen.main.brightness
+                }
                 if UIScreen.main.brightness < 0.85 {
                     UIScreen.main.brightness = 0.85
                 }
                 startAutoRefresh()
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                switch newPhase {
+                case .active:
+                    let base = previousBrightness ?? UIScreen.main.brightness
+                    if UIScreen.main.brightness < max(base, 0.85) {
+                        UIScreen.main.brightness = max(base, 0.85)
+                    }
+                    startAutoRefresh()
+                case .inactive, .background:
+                    refreshLoopTask?.cancel()
+                    refreshLoopTask = nil
+                    if let prev = previousBrightness {
+                        UIScreen.main.brightness = prev
+                    }
+                @unknown default:
+                    break
+                }
             }
             .onDisappear {
                 refreshLoopTask?.cancel()
                 refreshLoopTask = nil
                 if let prev = previousBrightness {
                     UIScreen.main.brightness = prev
+                    previousBrightness = nil
                 }
             }
             .task {
@@ -816,7 +870,10 @@ struct PaymentBarcodeSheet: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            barcodeText = try await card.api.fetchPaymentBarcode()
+            let code = try await card.api.fetchPaymentBarcode()
+            barcodeText = code
+            barcodeImage = Self.renderCode128(text: code)
+            lastRefreshedAt = Date()
             if refreshVouchers {
                 vouchers = (try? await card.api.fetchVouchers()) ?? vouchers
             }
@@ -837,7 +894,10 @@ struct PaymentBarcodeSheet: View {
         do {
             try await card.api.updateVoucherStatus(selectedIds: Array(selected))
             vouchers = (try? await card.api.fetchVouchers()) ?? vouchers
-            barcodeText = try await card.api.fetchPaymentBarcode()
+            let code = try await card.api.fetchPaymentBarcode()
+            barcodeText = code
+            barcodeImage = Self.renderCode128(text: code)
+            lastRefreshedAt = Date()
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
@@ -859,8 +919,7 @@ struct PaymentBarcodeSheet: View {
         filter.quietSpace = 8
         guard let output = filter.outputImage else { return nil }
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 4, y: 4))
-        let ctx = CIContext()
-        guard let cg = ctx.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let cg = sharedCIContext.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
 }

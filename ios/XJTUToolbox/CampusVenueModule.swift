@@ -1001,6 +1001,7 @@ final class CampusVenueStore: ObservableObject {
 
     let api = CampusVenueAPI()
     private let favoritesKey = "xjtu.venue.favorites.v1"
+    private var loadGeneration = 0
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
         didSet { api.onAttemptSilentCasRenewal = onAttemptSilentCasRenewal }
@@ -1057,13 +1058,18 @@ final class CampusVenueStore: ObservableObject {
     }
 
     func toggleWebVPN(_ enabled: Bool) async {
+        loadGeneration += 1
         usingWebVPN = enabled
         api.usingWebVPN = enabled
+        orders = []
+        ordersPage = 1
+        ordersHasMore = false
         api.resetForLogout()
         await loadVenues(force: true)
     }
 
     func resetForLogout() {
+        loadGeneration += 1
         api.resetForLogout()
         venues = []
         orders = []
@@ -1080,21 +1086,26 @@ final class CampusVenueStore: ObservableObject {
 
     func loadVenues(force: Bool = false) async {
         if !force && !venues.isEmpty { return }
+        loadGeneration += 1
+        let gen = loadGeneration
         isLoadingVenues = true
         errorMessage = nil
         requiresLogin = false
-        defer { isLoadingVenues = false }
+        defer { if gen == loadGeneration { isLoadingVenues = false } }
 
         do {
             let list = try await api.fetchVenueList()
+            guard gen == loadGeneration else { return }
             venues = list
             usingWebVPN = api.usingWebVPN
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == loadGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看体育场馆。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             usingWebVPN = api.usingWebVPN
             errorMessage = error.localizedDescription
         }
@@ -1113,23 +1124,28 @@ final class CampusVenueStore: ObservableObject {
 
     func loadOrders(force: Bool = false) async {
         if !force && !orders.isEmpty { return }
+        loadGeneration += 1
+        let gen = loadGeneration
         isLoadingOrders = true
         errorMessage = nil
         requiresLogin = false
-        defer { isLoadingOrders = false }
+        defer { if gen == loadGeneration { isLoadingOrders = false } }
 
         do {
             let pageData = try await api.fetchOrders(page: 1, pageSize: 20)
+            guard gen == loadGeneration else { return }
             orders = pageData.orders
             ordersPage = 1
             ordersHasMore = pageData.hasMore
             usingWebVPN = api.usingWebVPN
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == loadGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看场馆订单。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             usingWebVPN = api.usingWebVPN
             errorMessage = error.localizedDescription
         }
@@ -1137,12 +1153,14 @@ final class CampusVenueStore: ObservableObject {
 
     func loadMoreOrders() async {
         guard !isLoadingOrders, !isLoadingMoreOrders, ordersHasMore else { return }
+        let gen = loadGeneration
         isLoadingMoreOrders = true
-        defer { isLoadingMoreOrders = false }
+        defer { if gen == loadGeneration { isLoadingMoreOrders = false } }
 
         let nextPage = ordersPage + 1
         do {
             let pageData = try await api.fetchOrders(page: nextPage, pageSize: 20)
+            guard gen == loadGeneration else { return }
             let existingIDs = Set(orders.map(\.orderId))
             let unique = pageData.orders.filter { !existingIDs.contains($0.orderId) }
             orders.append(contentsOf: unique)
@@ -1151,6 +1169,7 @@ final class CampusVenueStore: ObservableObject {
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -1605,6 +1624,7 @@ struct VenueSlotDetailSheet: View {
     @State private var onlyAvailable = false
     @State private var errorText: String?
     @State private var webBookingTarget: VenueIdentifiableURL?
+    @State private var slotLoadGeneration = 0
 
     private static let apiDateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -1704,22 +1724,34 @@ struct VenueSlotDetailSheet: View {
                         in: RoundedRectangle(cornerRadius: 18)
                     )
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(dateOptions, id: \.apiDate) { option in
-                                let active = selectedDate == option.apiDate
-                                Button {
-                                    selectedDate = option.apiDate
-                                    Task { await fetchSlots() }
-                                } label: {
-                                    Text(option.label)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(active ? .white : Color.campusInk)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .background(active ? Color.campusGreen : Color.campusSurface, in: Capsule())
+                    ScrollViewReader { dateProxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(dateOptions, id: \.apiDate) { option in
+                                    let active = selectedDate == option.apiDate
+                                    Button {
+                                        selectedDate = option.apiDate
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            dateProxy.scrollTo(option.apiDate, anchor: .center)
+                                        }
+                                        Task { await fetchSlots() }
+                                    } label: {
+                                        Text(option.label)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(active ? .white : Color.campusInk)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
+                                            .background(active ? Color.campusGreen : Color.campusSurface, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(option.apiDate)
                                 }
-                                .buttonStyle(.plain)
+                            }
+                        }
+                        .onChange(of: selectedDate) { _, newDate in
+                            guard !newDate.isEmpty else { return }
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                dateProxy.scrollTo(newDate, anchor: .center)
                             }
                         }
                     }
@@ -1805,15 +1837,21 @@ struct VenueSlotDetailSheet: View {
     }
 
     private func fetchSlots() async {
-        guard !selectedDate.isEmpty else { return }
+        let targetDate = selectedDate
+        guard !targetDate.isEmpty else { return }
+        slotLoadGeneration += 1
+        let gen = slotLoadGeneration
         isLoading = true
         errorText = nil
-        defer { isLoading = false }
+        defer { if gen == slotLoadGeneration { isLoading = false } }
         do {
-            slots = try await venueStore.loadSlots(for: venue.id, date: selectedDate)
+            let fetched = try await venueStore.loadSlots(for: venue.id, date: targetDate)
+            guard gen == slotLoadGeneration, selectedDate == targetDate else { return }
+            slots = fetched
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == slotLoadGeneration, selectedDate == targetDate else { return }
             slots = []
             errorText = error.localizedDescription
         }
