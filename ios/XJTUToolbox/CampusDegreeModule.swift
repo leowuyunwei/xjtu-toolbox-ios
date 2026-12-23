@@ -1080,6 +1080,8 @@ final class DegreeAuditStore: ObservableObject {
 
     let api = DegreeAuditAPI()
     private var loadGeneration = 0
+    private var searchGeneration = 0
+    private var compareGeneration = 0
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
         didSet { api.onAttemptSilentCasRenewal = onAttemptSilentCasRenewal }
@@ -1087,6 +1089,8 @@ final class DegreeAuditStore: ObservableObject {
 
     func resetForLogout() {
         loadGeneration += 1
+        searchGeneration += 1
+        compareGeneration += 1
         api.resetForLogout()
         progress = nil
         searchResults = []
@@ -1127,50 +1131,63 @@ final class DegreeAuditStore: ObservableObject {
 
     func recalculate(localGrades: [Grade], localCourses: [Course]) async {
         guard !isRecalculating else { return }
+        let gen = loadGeneration
         isRecalculating = true
         errorMessage = nil
         infoMessage = nil
-        defer { isRecalculating = false }
+        defer { if gen == loadGeneration { isRecalculating = false } }
 
         do {
             let finished = try await api.recalculateOfficialReport()
+            guard gen == loadGeneration else { return }
             infoMessage = finished ? "官方学业完成报告已重算完成。" : "重算请求已提交，稍后下拉刷新即可查看最新官方报告。"
             await load(force: true, localGrades: localGrades, localCourses: localCourses)
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func searchPlans(keyword: String, grade: String) async {
+        searchGeneration += 1
+        let gen = searchGeneration
         isSearchingPlans = true
         errorMessage = nil
-        defer { isSearchingPlans = false }
+        defer { if gen == searchGeneration { isSearchingPlans = false } }
 
         do {
-            searchResults = try await api.searchCampusPlans(keyword: keyword, grade: grade)
+            let results = try await api.searchCampusPlans(keyword: keyword, grade: grade)
+            guard gen == searchGeneration else { return }
+            searchResults = results
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == searchGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func comparePlan(_ plan: DegreePlanSummaryItem, localGrades: [Grade], localCourses: [Course]) async {
+        compareGeneration += 1
+        let gen = compareGeneration
         isLoadingOtherPlan = true
         errorMessage = nil
-        defer { isLoadingOtherPlan = false }
+        defer { if gen == compareGeneration { isLoadingOtherPlan = false } }
 
         do {
-            comparedPlanSnapshot = try await api.fetchOtherPlan(
+            let snapshot = try await api.fetchOtherPlan(
                 plan,
                 localGrades: localGrades,
                 localCourses: localCourses
             )
+            guard gen == compareGeneration else { return }
+            comparedPlanSnapshot = snapshot
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == compareGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }

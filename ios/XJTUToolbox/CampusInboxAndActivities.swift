@@ -1547,6 +1547,7 @@ private struct SsActivityDetailSheet: View {
     @State private var errorMessage: String?
     @State private var feedbackMessage: String?
     @State private var showSignInAlert = false
+    @State private var showCancelConfirm = false
     @State private var signInCode = ""
     @State private var showWebPortal = false
 
@@ -1677,6 +1678,14 @@ private struct SsActivityDetailSheet: View {
             } message: {
                 Text(detail?.locationRequired == true ? "提示：该活动可能需要现场定位验证，如验证码签到不通过可切换网页办理。" : "请输入活动现场公布的签到验证码。")
             }
+            .alert("确认取消报名？", isPresented: $showCancelConfirm) {
+                Button("保留报名", role: .cancel) {}
+                Button("确认取消", role: .destructive) {
+                    Task { await runCancel() }
+                }
+            } message: {
+                Text("取消「\(detail?.base.title ?? "")」后，若名额已满可能无法重新报名。")
+            }
             .sheet(isPresented: $showWebPortal) {
                 if let url = URL(string: "https://ss.xjtu.edu.cn/xsfw/sys/swmsyxsfzapp/*default/index.do") {
                     SharedSessionWebSheet(url: url, title: "智慧社区（网页）")
@@ -1732,7 +1741,7 @@ private struct SsActivityDetailSheet: View {
 
             if d.canCancel {
                 Button {
-                    Task { await runCancel() }
+                    showCancelConfirm = true
                 } label: {
                     Text("取消报名")
                         .font(.subheadline.weight(.semibold))

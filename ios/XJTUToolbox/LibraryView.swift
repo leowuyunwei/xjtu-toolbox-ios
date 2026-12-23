@@ -1018,6 +1018,9 @@ struct InteractiveSeatPlanCanvas: View {
     @State private var gestureBaseOffset: CGSize?
 
     private var zoomedIn: Bool { scale > homeScale * 1.03 }
+    private var planResetKey: String {
+        "\(images.origWidth)x\(images.origHeight)-\(layout.seats.count)-\(layout.seats.first?.seatId ?? "")"
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -1119,6 +1122,11 @@ struct InteractiveSeatPlanCanvas: View {
                     }
                     .onEnded { _ in
                         gestureBaseScale = nil
+                        if scale < homeScale {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                resetTransform(for: proxy.size)
+                            }
+                        }
                     }
             )
             .simultaneousGesture(
@@ -1148,7 +1156,7 @@ struct InteractiveSeatPlanCanvas: View {
                 viewportSize = newSize
                 resetTransform(for: newSize)
             }
-            .onChange(of: images.origWidth * 10_000 + images.origHeight + layout.seats.count) { _, _ in
+            .onChange(of: planResetKey) { _, _ in
                 resetTransform(for: proxy.size)
             }
         }

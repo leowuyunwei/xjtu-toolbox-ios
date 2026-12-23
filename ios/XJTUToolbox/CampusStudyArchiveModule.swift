@@ -953,7 +953,7 @@ struct StudyArchivePreviewSheet: View {
 
     var body: some View {
         NavigationStack {
-            QuickLookPreviewSheet(url: file.url)
+            QuickLookPreviewSheet(url: file.url, embedInNavigation: false)
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle(file.name)
                 .navigationBarTitleDisplayMode(.inline)

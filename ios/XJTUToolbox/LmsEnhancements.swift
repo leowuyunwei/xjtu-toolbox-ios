@@ -167,7 +167,7 @@ private struct LmsH5WebView: UIViewRepresentable {
         wv.customUserAgent = CampusHTTPConstants.userAgent
         wv.allowsBackForwardNavigationGestures = true
         wv.navigationDelegate = context.coordinator
-        wv.load(URLRequest(url: url))
+        context.coordinator.loadWithPersistedCookies(url: url, on: wv)
         return wv
     }
 
@@ -195,6 +195,23 @@ private struct LmsH5WebView: UIViewRepresentable {
 
         init(parent: LmsH5WebView) {
             self.parent = parent
+        }
+
+        func loadWithPersistedCookies(url: URL, on webView: WKWebView) {
+            let saved = SessionCookieVault.load()
+            let store = webView.configuration.websiteDataStore.httpCookieStore
+            guard !saved.isEmpty else {
+                webView.load(URLRequest(url: url))
+                return
+            }
+            let group = DispatchGroup()
+            for cookie in saved {
+                group.enter()
+                store.setCookie(cookie) { group.leave() }
+            }
+            group.notify(queue: .main) {
+                webView.load(URLRequest(url: url))
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -240,29 +257,47 @@ struct PreviewableLocalFile: Identifiable {
 
 struct QuickLookPreviewSheet: UIViewControllerRepresentable {
     let url: URL
+    var embedInNavigation: Bool = true
+    @Environment(\.dismiss) private var dismiss
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(url: url)
+        Coordinator(url: url, onDismiss: { dismiss() })
     }
 
-    func makeUIViewController(context: Context) -> UINavigationController {
+    func makeUIViewController(context: Context) -> UIViewController {
         let controller = QLPreviewController()
         controller.dataSource = context.coordinator
-        return UINavigationController(rootViewController: controller)
+        if embedInNavigation {
+            controller.navigationItem.leftBarButtonItem = UIBarButtonItem(
+                title: "关闭",
+                style: .done,
+                target: context.coordinator,
+                action: #selector(Coordinator.handleClose)
+            )
+            return UINavigationController(rootViewController: controller)
+        }
+        return controller
     }
 
-    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
         context.coordinator.url = url
-        if let ql = uiViewController.viewControllers.first as? QLPreviewController {
-            ql.reloadData()
-        }
+        context.coordinator.onDismiss = { dismiss() }
+        let ql = (uiViewController as? QLPreviewController)
+            ?? ((uiViewController as? UINavigationController)?.viewControllers.first as? QLPreviewController)
+        ql?.reloadData()
     }
 
     final class Coordinator: NSObject, QLPreviewControllerDataSource {
         var url: URL
+        var onDismiss: () -> Void
 
-        init(url: URL) {
+        init(url: URL, onDismiss: @escaping () -> Void) {
             self.url = url
+            self.onDismiss = onDismiss
+        }
+
+        @objc func handleClose() {
+            onDismiss()
         }
 
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
@@ -306,6 +341,7 @@ struct LmsMediaPlayerSheet: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
         uiViewController.player?.pause()
         uiViewController.player = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 
@@ -389,19 +425,38 @@ struct LmsForumSheet: View {
     @State private var isLoading = true
     @State private var errorText: String?
     @State private var expandedReplies: [Int: [LmsForumReply]] = [:]
+    @State private var replyErrors: [Int: String] = [:]
     @State private var loadingTopicIds: Set<Int> = []
+    @State private var downloadingUploadId: Int?
+    @State private var downloadError: String?
+    @State private var previewFile: PreviewableLocalFile?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if isLoading {
+                    if let downloadError {
+                        InlineMessage(text: downloadError, icon: "exclamationmark.triangle.fill")
+                    }
+
+                    if isLoading && topics.isEmpty {
                         ProgressView("正在加载讨论区…").frame(maxWidth: .infinity).padding(28)
-                    } else if let errorText {
-                        InlineMessage(text: errorText, icon: "exclamationmark.triangle.fill")
+                    } else if let errorText, topics.isEmpty {
+                        VStack(spacing: 10) {
+                            InlineMessage(text: errorText, icon: "exclamationmark.triangle.fill")
+                            Button("重试") {
+                                Task { await loadTopics() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.campusBlue)
+                        }
                     } else if topics.isEmpty {
                         EmptyState(icon: "bubble.left.and.bubble.right", title: "暂无讨论话题", detail: "老师或同学发帖后会显示在这里。")
                     } else {
+                        if let errorText {
+                            InlineMessage(text: errorText, icon: "exclamationmark.triangle.fill")
+                        }
+
                         ForEach(topics) { topic in
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(topic.title)
@@ -417,6 +472,21 @@ struct LmsForumSheet: View {
                                         .textSelection(.enabled)
                                 }
 
+                                if !topic.uploads.isEmpty {
+                                    VStack(spacing: 6) {
+                                        ForEach(topic.uploads) { file in
+                                            LmsUploadActionRow(
+                                                upload: file,
+                                                isDownloading: downloadingUploadId == file.id,
+                                                isDownloadingMarked: false,
+                                                onOpen: { Task { await downloadAndPreview(file) } },
+                                                onOpenMarked: nil
+                                            )
+                                        }
+                                    }
+                                    .padding(.top, 2)
+                                }
+
                                 Button {
                                     Task { await toggleReplies(topicId: topic.id) }
                                 } label: {
@@ -430,6 +500,22 @@ struct LmsForumSheet: View {
                                     .foregroundStyle(Color.campusBlue)
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(loadingTopicIds.contains(topic.id))
+
+                                if let replyErr = replyErrors[topic.id] {
+                                    HStack(spacing: 8) {
+                                        Text(replyErr)
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.campusOrange)
+                                            .lineLimit(2)
+                                        Spacer(minLength: 4)
+                                        Button("重试") {
+                                            Task { await toggleReplies(topicId: topic.id) }
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color.campusBlue)
+                                    }
+                                }
 
                                 if let replies = expandedReplies[topic.id] {
                                     if replies.isEmpty {
@@ -469,6 +555,13 @@ struct LmsForumSheet: View {
                 }
                 .padding(20)
             }
+            .safeRefreshable {
+                await loadTopics()
+            }
+            .sheet(item: $previewFile) { item in
+                QuickLookPreviewSheet(url: item.url)
+                    .ignoresSafeArea()
+            }
             .background(Color.campusCanvas.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -478,31 +571,55 @@ struct LmsForumSheet: View {
                 }
             }
             .task {
-                isLoading = true
-                errorText = nil
-                do {
-                    topics = try await lms.api.fetchForumTopics(categoryId: categoryId)
-                } catch where CampusAPI.isCancellationError(error) {
-                    // ignore task cancellation
-                } catch {
-                    errorText = error.localizedDescription
-                }
-                isLoading = false
+                await loadTopics()
             }
+        }
+    }
+
+    private func loadTopics() async {
+        isLoading = true
+        errorText = nil
+        defer { isLoading = false }
+        do {
+            topics = try await lms.api.fetchForumTopics(categoryId: categoryId)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 
     private func toggleReplies(topicId: Int) async {
         if expandedReplies[topicId] != nil {
             expandedReplies.removeValue(forKey: topicId)
+            replyErrors.removeValue(forKey: topicId)
             return
         }
+        guard !loadingTopicIds.contains(topicId) else { return }
         loadingTopicIds.insert(topicId)
+        replyErrors.removeValue(forKey: topicId)
         defer { loadingTopicIds.remove(topicId) }
-        if let fetched = try? await lms.api.fetchForumReplies(topicId: topicId) {
+        do {
+            let fetched = try await lms.api.fetchForumReplies(topicId: topicId)
             expandedReplies[topicId] = fetched
-        } else {
-            expandedReplies[topicId] = []
+        } catch where CampusAPI.isCancellationError(error) {
+            return
+        } catch {
+            replyErrors[topicId] = "回复加载失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func downloadAndPreview(_ upload: LmsUploadItem) async {
+        downloadingUploadId = upload.id
+        downloadError = nil
+        defer { downloadingUploadId = nil }
+        do {
+            let localURL = try await lms.api.downloadUploadFile(upload: upload)
+            previewFile = PreviewableLocalFile(url: localURL, title: upload.name)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
+        } catch {
+            downloadError = error.localizedDescription
         }
     }
 }

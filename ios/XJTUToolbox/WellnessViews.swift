@@ -237,6 +237,7 @@ enum BreathingPattern: String, CaseIterable, Identifiable {
 }
 
 struct BreathingSpaceView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pattern: BreathingPattern = .gentle46
     @State private var isRunning = false
     @State private var stepIndex = 0
@@ -335,6 +336,11 @@ struct BreathingSpaceView: View {
                 .campusCard()
             }
             .padding(20)
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background && isRunning {
+                stopBreathing()
+            }
         }
         .onDisappear {
             stopBreathing()

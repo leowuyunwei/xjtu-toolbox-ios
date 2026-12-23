@@ -1084,7 +1084,14 @@ private struct LmsActivityDetailSheet: View {
                     if isLoading {
                         ProgressView("正在读取活动详情…").frame(maxWidth: .infinity).padding(20)
                     } else if let errorText {
-                        InlineMessage(text: errorText, icon: "exclamationmark.triangle.fill")
+                        VStack(alignment: .leading, spacing: 8) {
+                            InlineMessage(text: errorText, icon: "exclamationmark.triangle.fill")
+                            Button("重新加载") {
+                                Task { await reloadActivity() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.campusBlue)
+                        }
                     }
 
                     if let downloadError {
@@ -1299,6 +1306,9 @@ private struct LmsActivityDetailSheet: View {
             .background(Color.campusCanvas.ignoresSafeArea())
             .navigationTitle("活动详情")
             .navigationBarTitleDisplayMode(.inline)
+            .safeRefreshable {
+                await reloadActivity()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
@@ -1313,6 +1323,10 @@ private struct LmsActivityDetailSheet: View {
     private func reloadActivity() async {
         isLoading = true
         errorText = nil
+        defer {
+            isLoading = false
+            isLoadingVideos = false
+        }
         do {
             let loaded = try await lms.api.fetchActivityDetail(activityId: brief.id, brief: brief)
             detail = loaded.detail
@@ -1325,14 +1339,12 @@ private struct LmsActivityDetailSheet: View {
             } else if let rc = loaded.detail.replayCode, !rc.isEmpty {
                 isLoadingVideos = true
                 replayVideos = (try? await lms.api.fetchReplayVideos(activityId: loaded.detail.id, replayCode: rc)) ?? []
-                isLoadingVideos = false
             }
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
             errorText = error.localizedDescription
         }
-        isLoading = false
     }
 
     private func downloadAndPreview(_ upload: LmsUploadItem, marked: Bool) async {
@@ -1556,6 +1568,8 @@ struct WebVPNToolView: View {
         WebVPNPresetSite(name: "教务系统 (JWXT)", url: "https://jwxt.xjtu.edu.cn/"),
         WebVPNPresetSite(name: "思源学堂 (LMS)", url: "https://lms.xjtu.edu.cn/"),
         WebVPNPresetSite(name: "图书馆座位预约", url: "http://rg.lib.xjtu.edu.cn:8086/seat/"),
+        WebVPNPresetSite(name: "交大教材中心", url: "https://jiaocai.lib.xjtu.edu.cn/"),
+        WebVPNPresetSite(name: "课程考勤系统", url: "https://kq.xjtu.edu.cn/"),
         WebVPNPresetSite(name: "研究生信息系统", url: "https://gs.xjtu.edu.cn/"),
         WebVPNPresetSite(name: "师生综合服务大厅", url: "https://one2020.xjtu.edu.cn/"),
         WebVPNPresetSite(name: "正版软件服务平台", url: "https://ms.xjtu.edu.cn/")
@@ -1601,12 +1615,40 @@ struct WebVPNToolView: View {
                     Text("输入校内网址或 WebVPN 链接")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.campusInk)
-                    TextField("例如 http://rg.lib.xjtu.edu.cn:8086/seat/", text: $inputText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.subheadline)
-                        .padding(12)
-                        .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
+                    HStack(spacing: 8) {
+                        TextField("例如 http://rg.lib.xjtu.edu.cn:8086/seat/", text: $inputText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.subheadline)
+                        if inputText.isEmpty {
+                            Button("粘贴") {
+                                if let pasted = UIPasteboard.general.string {
+                                    inputText = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.campusBlue)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.campusBlue.opacity(0.10), in: Capsule())
+                        } else {
+                            Button {
+                                inputText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(Color.campusMuted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(12)
+                    .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
+
+                    if !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && convertedResult == nil {
+                        Text("请输入有效的校内网址（如 jwxt.xjtu.edu.cn）或 WebVPN 链接")
+                            .font(.caption2)
+                            .foregroundStyle(Color.campusMuted)
+                    }
 
                     if let res = convertedResult {
                         Divider()
@@ -1829,6 +1871,7 @@ private struct SimpleSharedWebView: UIViewRepresentable {
         var parent: SimpleSharedWebView
         var lastHandledTrigger = 0
         private var didFallbackToWebVPN = false
+        private var didWarmGateway = false
 
         init(parent: SimpleSharedWebView) {
             self.parent = parent
@@ -1868,6 +1911,19 @@ private struct SimpleSharedWebView: UIViewRepresentable {
         }
 
         func loadWithPersistedCookies(url: URL, on webView: WKWebView) {
+            if WebVPNCodec.isWebVpnURL(url.absoluteString) && !didWarmGateway {
+                didWarmGateway = true
+                Task { @MainActor [weak self, weak webView] in
+                    _ = await CasAuthClient.ensureWebVpnGatewaySession(allowWebKit: true)
+                    guard let self, let webView else { return }
+                    self.injectPersistedCookiesAndLoad(url: url, on: webView)
+                }
+                return
+            }
+            injectPersistedCookiesAndLoad(url: url, on: webView)
+        }
+
+        private func injectPersistedCookiesAndLoad(url: URL, on webView: WKWebView) {
             let saved = SessionCookieVault.load()
             let store = webView.configuration.websiteDataStore.httpCookieStore
             guard !saved.isEmpty else {

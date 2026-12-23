@@ -604,13 +604,15 @@ final class CampusSchoolCourseStore: ObservableObject {
 
     func loadMetadataIfNeeded() async {
         guard terms.isEmpty, !isLoadingMetadata else { return }
+        let gen = searchGeneration
         isLoadingMetadata = true
         requiresLogin = false
         errorMessage = nil
-        defer { isLoadingMetadata = false }
+        defer { if gen == searchGeneration { isLoadingMetadata = false } }
 
         do {
             let meta = try await api.fetchMetadata()
+            guard gen == searchGeneration else { return }
             currentTerm = meta.currentTerm
             terms = meta.terms
             departments = meta.departments
@@ -618,11 +620,13 @@ final class CampusSchoolCourseStore: ObservableObject {
                 filter.termCode = meta.currentTerm.nilIfBlank ?? meta.terms.first?.code ?? ""
             }
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == searchGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后检索全校课表。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == searchGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }

@@ -6,6 +6,8 @@ struct AgendaView: View {
     @State private var selectedDate: Date = .now
     @State private var showCreateSheet = false
     @State private var editingEvent: CustomScheduleEvent?
+    @State private var deletingEvent: CustomScheduleEvent?
+    @State private var selectedCourse: Course?
 
     private let weekdayShort = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -86,6 +88,23 @@ struct AgendaView: View {
                 onSave: { updated in store.updateCustomEvent(updated) },
                 onDelete: { id in store.deleteCustomEvent(id: id) }
             )
+        }
+        .sheet(item: $selectedCourse) { course in
+            CourseDetailSheet(course: course, scheduleChanges: store.scheduleChanges, lms: store.lms)
+        }
+        .alert("确认删除日程？", isPresented: Binding(
+            get: { deletingEvent != nil },
+            set: { if !$0 { deletingEvent = nil } }
+        )) {
+            Button("取消", role: .cancel) { deletingEvent = nil }
+            Button("删除", role: .destructive) {
+                if let target = deletingEvent {
+                    store.deleteCustomEvent(id: target.id)
+                }
+                deletingEvent = nil
+            }
+        } message: {
+            Text("删除「\(deletingEvent?.title ?? "")」后无法恢复。")
         }
     }
 
@@ -348,8 +367,9 @@ struct AgendaView: View {
             ForEach(items) { item in
                 AgendaItemCard(
                     item: item,
+                    onSelectCourse: { course in selectedCourse = course },
                     onEditCustom: { ev in editingEvent = ev },
-                    onDeleteCustom: { id in store.deleteCustomEvent(id: id) }
+                    onDeleteCustom: { ev in deletingEvent = ev }
                 )
             }
         }
@@ -400,6 +420,14 @@ struct AgendaView: View {
                                     .padding(.vertical, 3)
                                     .background(Color.campusBlue.opacity(0.09), in: Capsule())
                             }
+                            if let holidayName = store.holidays.holidayName(for: group.date) {
+                                Text(holidayName)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.campusOrange)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.campusOrange.opacity(0.11), in: Capsule())
+                            }
                             Spacer()
                             Text("\(group.items.count) 项")
                                 .font(.caption2)
@@ -410,8 +438,9 @@ struct AgendaView: View {
                         ForEach(group.items) { item in
                             AgendaItemCard(
                                 item: item,
+                                onSelectCourse: { course in selectedCourse = course },
                                 onEditCustom: { ev in editingEvent = ev },
-                                onDeleteCustom: { id in store.deleteCustomEvent(id: id) }
+                                onDeleteCustom: { ev in deletingEvent = ev }
                             )
                         }
                     }
@@ -445,6 +474,7 @@ struct AgendaView: View {
                                     accentColor: Color.campusPink,
                                     kind: .exam(exam)
                                 ),
+                                onSelectCourse: { _ in },
                                 onEditCustom: { _ in },
                                 onDeleteCustom: { _ in }
                             )
@@ -492,8 +522,9 @@ struct AgendaView: View {
 
 private struct AgendaItemCard: View {
     let item: AgendaItem
+    let onSelectCourse: (Course) -> Void
     let onEditCustom: (CustomScheduleEvent) -> Void
-    let onDeleteCustom: (String) -> Void
+    let onDeleteCustom: (CustomScheduleEvent) -> Void
 
     var body: some View {
         HStack(spacing: 13) {
@@ -542,7 +573,7 @@ private struct AgendaItemCard: View {
                         Label("编辑日程", systemImage: "pencil")
                     }
                     Button(role: .destructive) {
-                        onDeleteCustom(ev.id)
+                        onDeleteCustom(ev)
                     } label: {
                         Label("删除日程", systemImage: "trash")
                     }
@@ -552,14 +583,23 @@ private struct AgendaItemCard: View {
                         .foregroundStyle(Color.campusMuted)
                         .padding(4)
                 }
+            } else if case .course = item.kind {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.campusMuted.opacity(0.65))
             }
         }
         .padding(15)
         .campusCard()
         .contentShape(Rectangle())
         .onTapGesture {
-            if case .custom(let ev) = item.kind {
+            switch item.kind {
+            case .custom(let ev):
                 onEditCustom(ev)
+            case .course(let course):
+                onSelectCourse(course)
+            case .exam:
+                break
             }
         }
     }
@@ -581,6 +621,7 @@ struct CustomEventEditorSheet: View {
     @State private var location: String
     @State private var notes: String
     @State private var colorTag: CustomEventColor
+    @State private var showDeleteConfirm = false
 
     init(
         initialDate: Date,
@@ -633,6 +674,17 @@ struct CustomEventEditorSheet: View {
                                 }
                             }
                         DatePicker("结束时间", selection: $endTime, displayedComponents: .hourAndMinute)
+                            .onChange(of: endTime) { _, newEnd in
+                                let cal = ExamCountdown.campusCalendar
+                                let startMin = cal.component(.hour, from: startTime) * 60 + cal.component(.minute, from: startTime)
+                                let endMin = cal.component(.hour, from: newEnd) * 60 + cal.component(.minute, from: newEnd)
+                                if endMin < startMin {
+                                    endTime = cal.date(bySettingHour: startMin / 60, minute: startMin % 60, second: 0, of: date) ?? startTime
+                                }
+                            }
+                        Text(durationHintText)
+                            .font(.caption2)
+                            .foregroundStyle(Color.campusMuted)
                     }
                 }
 
@@ -666,8 +718,7 @@ struct CustomEventEditorSheet: View {
                 if let existing = existingEvent, let onDelete {
                     Section {
                         Button(role: .destructive) {
-                            onDelete(existing.id)
-                            dismiss()
+                            showDeleteConfirm = true
                         } label: {
                             HStack {
                                 Spacer()
@@ -675,6 +726,15 @@ struct CustomEventEditorSheet: View {
                                 Spacer()
                             }
                         }
+                    }
+                    .alert("确认删除日程？", isPresented: $showDeleteConfirm) {
+                        Button("取消", role: .cancel) {}
+                        Button("删除", role: .destructive) {
+                            onDelete(existing.id)
+                            dismiss()
+                        }
+                    } message: {
+                        Text("删除「\(existing.title)」后无法恢复。")
                     }
                 }
             }
@@ -694,6 +754,19 @@ struct CustomEventEditorSheet: View {
                 }
             }
         }
+    }
+
+    private var durationHintText: String {
+        let cal = ExamCountdown.campusCalendar
+        let startMin = cal.component(.hour, from: startTime) * 60 + cal.component(.minute, from: startTime)
+        let endMin = cal.component(.hour, from: endTime) * 60 + cal.component(.minute, from: endTime)
+        let diff = max(0, endMin - startMin)
+        if diff == 0 { return "开始与结束时间相同" }
+        let hours = diff / 60
+        let mins = diff % 60
+        if hours > 0 && mins > 0 { return "时长 \(hours) 小时 \(mins) 分钟" }
+        if hours > 0 { return "时长 \(hours) 小时" }
+        return "时长 \(mins) 分钟"
     }
 
     private func saveAndDismiss() {
