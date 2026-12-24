@@ -312,12 +312,14 @@ final class ThemeStore: ObservableObject {
         }
     }
 
-    func refresh() {
+    func refresh(force: Bool = false) {
         let now = DayPhase.current()
         if now != phase {
             phase = now
+            apply()
+        } else if force {
+            apply()
         }
-        apply()
     }
 
     func apply() {

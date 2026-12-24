@@ -370,6 +370,7 @@ enum ExamCountdown {
     static func nextUpcoming(in exams: [Exam], now: Date = .now) -> Upcoming? {
         var bestExam: Exam?
         var bestDate: Date?
+        var bestStart = Int.max
         var bestDays = Int.max
         let cal = campusCalendar
         let today = cal.startOfDay(for: now)
@@ -379,14 +380,17 @@ enum ExamCountdown {
             if p == .ended || p == .undated { continue }
             guard let date = examDate(for: item).map({ cal.startOfDay(for: $0) }) else { continue }
             let days = cal.dateComponents([.day], from: today, to: date).day ?? 0
+            let startMin = startMinuteOfDay(for: item) ?? Int.max
             if let currentBest = bestDate {
-                if date < currentBest {
+                if date < currentBest || (date == currentBest && startMin < bestStart) {
                     bestDate = date
+                    bestStart = startMin
                     bestExam = item
                     bestDays = days
                 }
             } else {
                 bestDate = date
+                bestStart = startMin
                 bestExam = item
                 bestDays = days
             }
@@ -403,6 +407,9 @@ enum ExamCountdown {
             let ld = examDate(for: lhs) ?? .distantFuture
             let rd = examDate(for: rhs) ?? .distantFuture
             if ld != rd { return ld < rd }
+            let lm = startMinuteOfDay(for: lhs) ?? Int.max
+            let rm = startMinuteOfDay(for: rhs) ?? Int.max
+            if lm != rm { return lm < rm }
             return lhs.examTime < rhs.examTime
         }
     }
@@ -895,15 +902,18 @@ final class CampusStore: ObservableObject {
     }
 
     private func performSilentKeepAlive() async {
+        let generation = authGeneration
         let hasSavedCookies = !SessionCookieVault.load().isEmpty
         guard isAuthenticated || lms.isAuthenticated || library.activeBooking != nil || hasSavedCookies else {
             return
         }
         let alive = await api.keepAlive()
+        guard generation == authGeneration else { return }
         if alive {
             if !isAuthenticated {
                 isAuthenticated = true
                 await refresh(force: false)
+                guard generation == authGeneration else { return }
             }
             lastKeepAliveAt = Date()
         }
@@ -977,13 +987,16 @@ final class CampusStore: ObservableObject {
     // MARK: - Login Completion & Auto-Refresh
 
     func checkExistingSession() async {
+        let generation = authGeneration
         refreshSavedAccountSummary()
         let status = await api.checkSessionStatus()
+        guard generation == authGeneration else { return }
         switch status {
         case .valid:
             isAuthenticated = true
             lastKeepAliveAt = Date()
             await refresh(force: false)
+            guard generation == authGeneration else { return }
             Task { await self.lms.refreshTodosSilently() }
             Task { await self.inbox.load(force: false) }
             Task { await self.profile.load(force: false, silent: true) }
@@ -999,13 +1012,16 @@ final class CampusStore: ObservableObject {
     }
 
     func completeLogin(cookies: [HTTPCookie]) async {
+        let generation = authGeneration
         isSyncingAfterLogin = true
-        defer { isSyncingAfterLogin = false }
+        defer { if generation == authGeneration { isSyncingAfterLogin = false } }
         refreshSavedAccountSummary()
         await api.importCookies(cookies)
+        guard generation == authGeneration else { return }
         statusMessage = nil
         examStatusMessage = nil
         await refresh(force: true, rerunIfInFlight: true)
+        guard generation == authGeneration else { return }
         if isAuthenticated {
             lastKeepAliveAt = Date()
             Task { await self.lms.refreshTodosSilently() }
@@ -1057,33 +1073,42 @@ final class CampusStore: ObservableObject {
     }
 
     func completeLibraryLogin(cookies: [HTTPCookie]) async {
+        let generation = authGeneration
         isSyncingAfterLogin = true
-        defer { isSyncingAfterLogin = false }
+        defer { if generation == authGeneration { isSyncingAfterLogin = false } }
         refreshSavedAccountSummary()
         await api.importCookies(cookies)
+        guard generation == authGeneration else { return }
         statusMessage = nil
         examStatusMessage = nil
         await library.handleLoginCompleted()
+        guard generation == authGeneration else { return }
         // Shared CAS TGC also unlocks JWXT & LMS on HomeView!
         await refresh(force: true, rerunIfInFlight: true)
+        guard generation == authGeneration else { return }
         if isAuthenticated {
             Task { await self.lms.refreshTodosSilently() }
         }
     }
 
     func completeLmsLogin(cookies: [HTTPCookie]) async {
+        let generation = authGeneration
         isSyncingAfterLogin = true
-        defer { isSyncingAfterLogin = false }
+        defer { if generation == authGeneration { isSyncingAfterLogin = false } }
         refreshSavedAccountSummary()
         await api.importCookies(cookies)
+        guard generation == authGeneration else { return }
         statusMessage = nil
         examStatusMessage = nil
         await lms.handleLoginCompleted()
+        guard generation == authGeneration else { return }
         await refresh(force: true, rerunIfInFlight: true)
     }
 
     func completeCardPortal(cookies: [HTTPCookie]) async {
+        let generation = authGeneration
         await api.importCookies(cookies)
+        guard generation == authGeneration else { return }
         isCardPortalConnected = true
         statusMessage = nil
         await refresh(force: true, rerunIfInFlight: true)
@@ -1093,14 +1118,17 @@ final class CampusStore: ObservableObject {
     /// harvests all cookies from `WKWebsiteDataStore.default()`, persists them, and refreshes Home if needed.
     func syncAfterLoginSheetDismissed() async {
         guard !isSyncingAfterLogin else { return }
+        let generation = authGeneration
         let store = WKWebsiteDataStore.default().httpCookieStore
         let allCookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             store.getAllCookies { continuation.resume(returning: $0) }
         }
+        guard generation == authGeneration else { return }
         let campusCookies = allCookies.filter { SessionCookieVault.isCampusDomain($0.domain) }
         guard !campusCookies.isEmpty else { return }
 
         await api.importCookies(campusCookies)
+        guard generation == authGeneration else { return }
 
         let recentlyRefreshed: Bool = {
             guard let updated = lastUpdated else { return false }
@@ -1109,9 +1137,11 @@ final class CampusStore: ObservableObject {
 
         if !isAuthenticated && !isSyncingAfterLogin {
             let valid = await api.hasValidJwxtSession()
+            guard generation == authGeneration else { return }
             if valid {
                 isAuthenticated = true
                 await refresh(force: true)
+                guard generation == authGeneration else { return }
                 Task { await self.lms.refreshTodosSilently() }
             }
         } else if isAuthenticated && !recentlyRefreshed && !isLoading && !isSyncingAfterLogin {
@@ -1159,7 +1189,7 @@ final class CampusStore: ObservableObject {
     private func performRefresh() async {
         let generation = authGeneration
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == authGeneration { isLoading = false } }
         statusMessage = nil
 
         await api.restoreMissingCookiesIfNeeded()
@@ -1254,21 +1284,25 @@ final class CampusStore: ObservableObject {
     func refreshExamsIfNeeded(force: Bool = false) async {
         guard isAuthenticated, !isLoading else { return }
         if !force, !exams.isEmpty { return }
+        let generation = authGeneration
         do {
             let activeTerm: String
             if let existing = termCode, !existing.isEmpty {
                 activeTerm = existing
             } else {
                 activeTerm = try await api.currentTerm()
+                guard generation == authGeneration else { return }
                 termCode = activeTerm
             }
             let fetched = try await api.exams(term: activeTerm)
+            guard generation == authGeneration else { return }
             exams = ExamCountdown.sorted(fetched)
             examStatusMessage = nil
             saveCachedSnapshot()
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard generation == authGeneration else { return }
             examStatusMessage = "考试安排同步失败：\(error.localizedDescription)"
         }
     }
@@ -1426,8 +1460,10 @@ final class CampusStore: ObservableObject {
         for exam in exams {
             guard let examDate = ExamCountdown.examDate(for: exam),
                   Self.campusDateString(from: examDate) == dateKey else { continue }
-            let startMin = ExamCountdown.startMinuteOfDay(for: exam) ?? (8 * 60)
-            let endMin = ExamCountdown.endMinuteOfDay(for: exam) ?? (startMin + 120)
+            let parsedStart = ExamCountdown.startMinuteOfDay(for: exam)
+            let isAllDayExam = (parsedStart == nil)
+            let startMin = parsedStart ?? -1
+            let endMin = isAllDayExam ? (24 * 60) : (ExamCountdown.endMinuteOfDay(for: exam) ?? (parsedStart! + 120))
             let seatText = exam.seatNumber.isEmpty ? nil : "座位 \(exam.seatNumber)"
             let sub = [exam.examTime.isEmpty ? "考试时间待定" : exam.examTime, seatText].compactMap { $0 }.joined(separator: " · ")
             result.append(AgendaItem(
@@ -1438,7 +1474,7 @@ final class CampusStore: ObservableObject {
                 timeRangeText: exam.examTime.isEmpty ? "考试" : exam.examTime,
                 sortMinute: startMin,
                 endMinute: endMin,
-                isAllDay: false,
+                isAllDay: isAllDayExam,
                 badgeLabel: "考试",
                 accentColor: Color.campusPink,
                 kind: .exam(exam)

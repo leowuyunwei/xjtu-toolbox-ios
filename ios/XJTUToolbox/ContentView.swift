@@ -74,7 +74,7 @@ struct RootTabView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             store.handleScenePhaseChange(newPhase)
-            theme.refresh()
+            theme.refresh(force: newPhase == .active)
         }
         .onAppear { theme.apply() }
         .onChange(of: theme.phase) { _, _ in theme.apply() }
@@ -649,7 +649,8 @@ struct ScheduleView: View {
                     if store.totalWeeks > 1 {
                         HStack(spacing: 6) {
                             Button {
-                                selectedWeek = max(1, effectiveWeek - 1)
+                                let next = max(1, effectiveWeek - 1)
+                                selectedWeek = (next == store.currentWeek) ? nil : next
                             } label: {
                                 Image(systemName: "chevron.left")
                                     .font(.caption.weight(.bold))
@@ -662,7 +663,8 @@ struct ScheduleView: View {
                             .accessibilityLabel("上一周")
 
                             Button {
-                                selectedWeek = min(max(1, store.totalWeeks), effectiveWeek + 1)
+                                let next = min(max(1, store.totalWeeks), effectiveWeek + 1)
+                                selectedWeek = (next == store.currentWeek) ? nil : next
                             } label: {
                                 Image(systemName: "chevron.right")
                                     .font(.caption.weight(.bold))
@@ -714,9 +716,11 @@ struct ScheduleView: View {
                                     let dy = value.translation.height
                                     guard abs(dx) > 55, abs(dx) > abs(dy) * 1.8, store.totalWeeks > 1 else { return }
                                     if dx < 0 {
-                                        selectedWeek = min(max(1, store.totalWeeks), effectiveWeek + 1)
+                                        let next = min(max(1, store.totalWeeks), effectiveWeek + 1)
+                                        selectedWeek = (next == store.currentWeek) ? nil : next
                                     } else {
-                                        selectedWeek = max(1, effectiveWeek - 1)
+                                        let next = max(1, effectiveWeek - 1)
+                                        selectedWeek = (next == store.currentWeek) ? nil : next
                                     }
                                 }
                         )
@@ -947,6 +951,7 @@ struct ToolsView: View {
                                 .foregroundStyle(Color.campusMuted)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("清空搜索")
                     }
                 }
                 .padding(.horizontal, 14)
@@ -978,6 +983,7 @@ struct ToolsView: View {
             }
             .padding(20)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("工具")
         .navigationBarTitleDisplayMode(.inline)
@@ -1092,7 +1098,7 @@ struct ProfileView: View {
                         ProfileRow(
                             icon: "trash.circle.fill",
                             title: "清理临时缓存",
-                            detail: cacheNoticeText ?? "教材图片、空闲教室与校历缓存（\(tempCacheSizeText)）",
+                            detail: cacheNoticeText ?? "教材与图书馆平面图、空闲教室、校历缓存（\(tempCacheSizeText)）",
                             showsChevron: true
                         )
                     }
@@ -1135,7 +1141,7 @@ struct ProfileView: View {
                 cacheNoticeText = freed > 0 ? "已清理 \(freedText) 临时缓存" : "当前没有可清理的临时缓存"
             }
         } message: {
-            Text("仅清理教材图片、空闲教室及校历等可重新下载的临时缓存；已保存的电子成绩单、学辅资料、自建日程、收藏与登录状态将完整保留。")
+            Text("仅清理教材图片、图书馆平面图、空闲教室及校历等可重新下载的临时缓存；已保存的电子成绩单、学辅资料、自建日程、收藏与登录状态将完整保留。")
         }
         .alert("退出登录", isPresented: $showLogoutConfirm) {
             Button("取消", role: .cancel) {}
@@ -1156,6 +1162,7 @@ struct ProfileView: View {
 private enum CampusTempCacheManager {
     private static let safeRelativePaths = [
         "jiaocai1",
+        "library-plan-cache",
         "empty-room-cdn",
         "empty-room-direct-day",
         "school-calendar-v1.json"
@@ -1284,7 +1291,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.26"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.27"
     }
 }
 

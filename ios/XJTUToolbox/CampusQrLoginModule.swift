@@ -171,14 +171,24 @@ final class CampusQrLoginService: ObservableObject {
             if Self.isLoginRedirectOrForm(response: scanHTTP, body: scanBody) {
                 return .loginRequired
             }
+            guard (200..<300).contains(scanCode) else {
+                return .failed("通知电脑端失败（HTTP \(scanCode)）")
+            }
 
             var authzReq = makeBaseRequest(url: authorizeURL, idToken: idToken)
             authzReq.httpMethod = "GET"
             let (authzData, authzResp) = try await session.data(for: authzReq)
             let authzHTTP = authzResp as? HTTPURLResponse
+            let authzCode = authzHTTP?.statusCode ?? 200
+            if authzCode == 404 || authzCode == 410 {
+                return .expired("二维码已失效，请在电脑端刷新二维码后重扫。")
+            }
             let authzBody = String(data: authzData, encoding: .utf8) ?? ""
             if Self.isLoginRedirectOrForm(response: authzHTTP, body: authzBody) {
                 return .loginRequired
+            }
+            guard (200..<300).contains(authzCode) else {
+                return .failed("通知电脑端失败（HTTP \(authzCode)）")
             }
 
             return .scanned(ticket: ticket)
@@ -268,7 +278,11 @@ final class CampusQrLoginService: ObservableObject {
         if let url = response?.url, url.path.lowercased().contains("/cas/login") {
             return true
         }
-        return body.contains("id=\"fm1\"")
+        return CasLoginPages.isAuthFailureResponse(body)
+            || body.contains("id=\"fm1\"")
+            || body.contains("id=\"loginForm\"")
+            || body.contains("name=\"execution\"")
+            || body.contains("name=\"secState\"")
     }
 
     private static func intValue(_ any: Any?) -> Int {

@@ -232,12 +232,18 @@ final class YwtbInboxAPI {
 
             let (data, response) = try await session.data(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 200
-            let text = String(data: data, encoding: .utf8) ?? ""
-            let isAuthFail = status == 401
-                || text.contains("\"code\":401")
-                || text.contains("\"code\": 401")
-                || text.contains("未登录")
-                || text.contains("登录过期")
+            let parsedObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let isAuthFail: Bool
+            if status == 401 {
+                isAuthFail = true
+            } else if let obj = parsedObj {
+                let code = Self.intVal(obj["code"])
+                let msg = (obj["msg"] as? String) ?? (obj["message"] as? String) ?? ""
+                isAuthFail = code == 401 || (obj["data"] == nil && (msg.contains("未登录") || msg.contains("登录过期")))
+            } else {
+                let text = String(data: data, encoding: .utf8) ?? ""
+                isAuthFail = text.contains("未登录") || text.contains("登录过期")
+            }
 
             if isAuthFail {
                 if attempt == 0 {
@@ -247,8 +253,7 @@ final class YwtbInboxAPI {
                 throw CampusAPIError.loginRequired
             }
 
-            guard (200..<300).contains(status),
-                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            guard (200..<300).contains(status), let obj = parsedObj else {
                 throw CampusAPIError.invalidResponse("一网通办接口返回 HTTP \(status)")
             }
             return obj
@@ -259,17 +264,33 @@ final class YwtbInboxAPI {
     func fetchAll() async throws -> (todos: [CampusInboxTodo], messages: [CampusInboxMessage], venueCount: Int, busCount: Int) {
         _ = try await ensureIdToken(force: false)
 
-        async let todoRes = getJSON(url: Self.todosURL)
-        async let msgRes = getJSON(url: Self.messagesURL)
-        async let venueRes = getJSON(url: Self.bookingsURL)
-        async let busRes = getJSON(url: Self.busBookingsURL)
+        func fetchResult(_ url: URL) async -> Result<[String: Any], Error> {
+            do { return .success(try await getJSON(url: url)) }
+            catch { return .failure(error) }
+        }
 
-        let todoRoot = try? await todoRes
-        let msgRoot = try? await msgRes
-        let venueRoot = try? await venueRes
-        let busRoot = try? await busRes
+        async let todoRes = fetchResult(Self.todosURL)
+        async let msgRes = fetchResult(Self.messagesURL)
+        async let venueRes = fetchResult(Self.bookingsURL)
+        async let busRes = fetchResult(Self.busBookingsURL)
+
+        let results = await [todoRes, msgRes, venueRes, busRes]
+        let todoRoot = try? results[0].get()
+        let msgRoot = try? results[1].get()
+        let venueRoot = try? results[2].get()
+        let busRoot = try? results[3].get()
 
         if todoRoot == nil && msgRoot == nil && venueRoot == nil && busRoot == nil {
+            let hasAuthFailure = results.contains { res in
+                if case .failure(let err) = res {
+                    if case CampusAPIError.loginRequired = err { return true }
+                    if case CampusAPIError.authenticationFailure = err { return true }
+                }
+                return false
+            }
+            if hasAuthFailure {
+                throw CampusAPIError.loginRequired
+            }
             throw CampusAPIError.service("暂时无法获取一网通办消息与待办数据，请稍后重试。")
         }
 
@@ -529,6 +550,17 @@ struct CampusInboxView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("校园消息")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await inboxStore.load(force: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(inboxStore.isLoading)
+                .accessibilityLabel("刷新校园消息")
+            }
+        }
     }
 
     private var heroCard: some View {
