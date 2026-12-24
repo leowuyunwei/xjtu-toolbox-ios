@@ -535,6 +535,36 @@ struct CourseDetailSheet: View {
                     }
                     .buttonStyle(.plain)
 
+                    if !course.room.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        NavigationLink {
+                            CampusMapView(initialQuery: course.room)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "map.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(Color.white)
+                                    .frame(width: 42, height: 42)
+                                    .background(Color.campusBlue, in: RoundedRectangle(cornerRadius: 12))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("在校园地图中查看教室位置")
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(Color.campusInk)
+                                    Text("定位「\(course.room)」· 步行参考与苹果地图导航")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.campusMuted)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.campusMuted)
+                            }
+                            .padding(15)
+                            .campusCard()
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     if !matchingChanges.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("相关调停补课记录")

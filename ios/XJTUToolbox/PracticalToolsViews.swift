@@ -407,6 +407,15 @@ struct EmptyClassroomView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
+                    NavigationLink(destination: CampusMapView(initialQuery: roomStore.selectedBuilding, initialCampus: roomStore.selectedCampus)) {
+                        Label("地图查看", systemImage: "map.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.campusTeal)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.campusTeal.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                     ForEach(roomStore.buildingsForSelectedCampus, id: \.self) { b in
                         let active = roomStore.selectedBuilding == b
                         Button {

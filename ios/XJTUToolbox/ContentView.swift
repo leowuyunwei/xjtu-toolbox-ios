@@ -867,8 +867,8 @@ struct ToolsView: View {
     }
 
     private enum ToolDestination: Hashable {
-        case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, transcript, attendance, degree, textbook, studyArchive, evaluation, faculty
-        case library, venue, card, inbox, activities, fitness, calendar, reminders, bus, yellowPage, qrLogin, webvpn
+        case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, termReport, transcript, attendance, degree, textbook, studyArchive, evaluation, faculty
+        case library, venue, card, inbox, activities, fitness, calendar, reminders, campusMap, bus, yellowPage, qrLogin, webvpn
         case breathing, moodJournal, mindfulFocus, comfortNote
     }
 
@@ -891,6 +891,7 @@ struct ToolsView: View {
         ToolEntry(section: .academic, title: "空闲教室", subtitle: "按校区与节次查找", icon: "building.2.fill", color: Color.campusBlue, keywords: "自习 空教室", destination: .emptyRoom),
         ToolEntry(section: .academic, title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, keywords: "exam 考场", destination: .exams),
         ToolEntry(section: .academic, title: "成绩与 GPA", subtitle: "成绩单与绩点均分", icon: "graduationcap.fill", color: Color.campusPurple, keywords: "score gpa 绩点 模拟", destination: .grades),
+        ToolEntry(section: .academic, title: "学期报告", subtitle: "学业成绩·课表·校园足迹", icon: "doc.text.image.fill", color: Color.campusPurple, keywords: "回顾 总结 海报 绩点 早八", destination: .termReport),
         ToolEntry(section: .academic, title: "电子成绩单", subtitle: "官方签章 PDF 下载", icon: "doc.richtext.fill", color: Color.campusPurple, keywords: "pdf 签章 证明", destination: .transcript),
         ToolEntry(section: .academic, title: "课程考勤", subtitle: "出勤统计·流水·请假", icon: "checkmark.seal.fill", color: Color.campusTeal, keywords: "kq 签到 请假 出勤", destination: .attendance),
         ToolEntry(section: .academic, title: "培养方案", subtitle: "毕业学分与进度核查", icon: "checklist.checked", color: Color.campusPurple, keywords: "毕业 学分 方案 转专业", destination: .degree),
@@ -907,6 +908,7 @@ struct ToolsView: View {
         ToolEntry(section: .life, title: "体测成绩", subtitle: "年度体质健康明细", icon: "figure.run", color: Color.campusGreen, keywords: "体测 体育 成绩", destination: .fitness),
         ToolEntry(section: .life, title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, keywords: "放假 作息 时间表 原图", destination: .calendar),
         ToolEntry(section: .life, title: "智能提醒", subtitle: "课前·考试·DDL 本地通知", icon: "bell.and.waves.left.and.right.fill", color: Color.campusOrange, keywords: "提醒 通知 闹钟 ddl 课前 考前", destination: .reminders),
+        ToolEntry(section: .life, title: "校园地图", subtitle: "四校区建筑·食堂·步行导航", icon: "map.fill", color: Color.campusTeal, keywords: "导航 教学楼 食堂 图书馆 创新港 兴庆 雁塔 曲江", destination: .campusMap),
         ToolEntry(section: .life, title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, keywords: "班车 创新港 兴庆 雁塔", destination: .bus),
         ToolEntry(section: .life, title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, keywords: "电话 部门 办公", destination: .yellowPage),
         ToolEntry(section: .life, title: "电脑扫码登录", subtitle: "扫码授权网页统一认证", icon: "qrcode.viewfinder", color: Color.campusBlue, keywords: "cas 二维码 授权 网页", destination: .qrLogin),
@@ -1023,6 +1025,7 @@ struct ToolsView: View {
         case .emptyRoom: EmptyClassroomView(roomStore: store.emptyRoom)
         case .exams: ExamScheduleView()
         case .grades: GradeView()
+        case .termReport: CampusTermReportView()
         case .transcript: TranscriptGeneratorView(transcriptStore: store.transcript)
         case .attendance: CampusAttendanceView(attendanceStore: store.attendance)
         case .degree: DegreeAuditView(degreeStore: store.degree)
@@ -1038,6 +1041,7 @@ struct ToolsView: View {
         case .fitness: FitnessScoreView(fitnessStore: store.fitness)
         case .calendar: SchoolCalendarView(calendarStore: store.calendar)
         case .reminders: CampusReminderSettingsView()
+        case .campusMap: CampusMapView()
         case .bus: CampusBusView(busStore: store.bus)
         case .yellowPage: CampusYellowPageView(store: store.yellowPage)
         case .qrLogin: CampusQrLoginView()
@@ -1088,6 +1092,14 @@ struct ProfileView: View {
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: CampusReminderSettingsView()) {
                         ProfileRow(icon: "bell.and.waves.left.and.right.fill", title: "智能日程提醒", detail: "课前、考试、思源待办与自建日程本地通知", showsChevron: true)
+                    }
+                    Divider().padding(.leading, 56)
+                    NavigationLink(destination: CampusTermReportView()) {
+                        ProfileRow(icon: "doc.text.image.fill", title: "学期学业报告", detail: "汇总学期绩点、课表节奏与校园足迹海报", showsChevron: true)
+                    }
+                    Divider().padding(.leading, 56)
+                    NavigationLink(destination: CampusMapView()) {
+                        ProfileRow(icon: "map.fill", title: "四校区校园地图", detail: "离线建筑简图、步行距离估算与导航", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: CampusQrLoginView()) {
@@ -1298,7 +1310,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.30"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.31"
     }
 }
 
@@ -1347,7 +1359,7 @@ struct AboutView: View {
                     Text("关于应用")
                         .font(.headline)
                         .foregroundStyle(Color.campusInk)
-                    Text("陪伴交大日常的校园助手，整合课表日程与节假日、全校开课与培养方案、电子成绩单、课程考勤、教材与学辅资料库、成绩分项与绩点模拟、图书馆选座与体育场馆、思源学堂、校园卡与电脑扫码登录、评教体测、校园消息活动及情绪舒缓空间。")
+                    Text("陪伴交大日常的校园助手，整合课表日程/节假日/智能提醒、教务处原图校历、四校区离线地图与步行导航、学期学业报告、全校开课与培养方案、电子成绩单、课程考勤、教材与学辅资料库、成绩分项与绩点模拟、图书馆选座与体育场馆、思源学堂、校园卡/消费洞察与干饭人账单、电脑扫码登录、评教体测、校园消息活动及情绪舒缓空间。")
                         .font(.subheadline)
                         .foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)
