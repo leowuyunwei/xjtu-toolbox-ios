@@ -1009,7 +1009,7 @@ struct MindfulFocusView: View {
                 }
 
                 Button {
-                    stopTimer()
+                    stopSession()
                     remainingSeconds = selectedMinutes * 60
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
@@ -1251,6 +1251,7 @@ struct CampusComfortNoteView: View {
                                     Image(systemName: "heart.fill")
                                         .foregroundStyle(Color.campusPink)
                                 }
+                                .accessibilityLabel("取消收藏此解忧签")
                             }
                             Text(item.message)
                                 .font(.subheadline)

@@ -1080,6 +1080,7 @@ final class DegreeAuditStore: ObservableObject {
 
     let api = DegreeAuditAPI()
     private var loadGeneration = 0
+    private var sessionGeneration = 0
     private var searchGeneration = 0
     private var compareGeneration = 0
 
@@ -1089,6 +1090,7 @@ final class DegreeAuditStore: ObservableObject {
 
     func resetForLogout() {
         loadGeneration += 1
+        sessionGeneration += 1
         searchGeneration += 1
         compareGeneration += 1
         api.resetForLogout()
@@ -1131,21 +1133,22 @@ final class DegreeAuditStore: ObservableObject {
 
     func recalculate(localGrades: [Grade], localCourses: [Course]) async {
         guard !isRecalculating else { return }
-        let gen = loadGeneration
+        let sessionGen = sessionGeneration
         isRecalculating = true
         errorMessage = nil
         infoMessage = nil
-        defer { if gen == loadGeneration { isRecalculating = false } }
+        defer { if sessionGen == sessionGeneration { isRecalculating = false } }
 
         do {
             let finished = try await api.recalculateOfficialReport()
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
             infoMessage = finished ? "官方学业完成报告已重算完成。" : "重算请求已提交，稍后下拉刷新即可查看最新官方报告。"
             await load(force: true, localGrades: localGrades, localCourses: localCourses)
+            guard sessionGen == sessionGeneration else { return }
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }

@@ -1002,6 +1002,7 @@ final class CampusVenueStore: ObservableObject {
     let api = CampusVenueAPI()
     private let favoritesKey = "xjtu.venue.favorites.v1"
     private var loadGeneration = 0
+    private var sessionGeneration = 0
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
         didSet { api.onAttemptSilentCasRenewal = onAttemptSilentCasRenewal }
@@ -1059,17 +1060,20 @@ final class CampusVenueStore: ObservableObject {
 
     func toggleWebVPN(_ enabled: Bool) async {
         loadGeneration += 1
+        sessionGeneration += 1
         usingWebVPN = enabled
         api.usingWebVPN = enabled
         orders = []
         ordersPage = 1
         ordersHasMore = false
+        cancelingOrderId = nil
         api.resetForLogout()
         await loadVenues(force: true)
     }
 
     func resetForLogout() {
         loadGeneration += 1
+        sessionGeneration += 1
         api.resetForLogout()
         venues = []
         orders = []
@@ -1176,13 +1180,15 @@ final class CampusVenueStore: ObservableObject {
 
     func cancelOrder(_ order: VenueOrderInfo) async {
         guard cancelingOrderId == nil else { return }
+        let sessionGen = sessionGeneration
         cancelingOrderId = order.orderId
         statusBanner = nil
         errorMessage = nil
-        defer { cancelingOrderId = nil }
+        defer { if sessionGen == sessionGeneration { cancelingOrderId = nil } }
 
         do {
             let res = try await api.cancelOrder(orderId: order.orderId)
+            guard sessionGen == sessionGeneration else { return }
             if res.success {
                 statusBanner = res.message
                 await loadOrders(force: true)
@@ -1190,11 +1196,13 @@ final class CampusVenueStore: ObservableObject {
                 errorMessage = res.message
             }
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard sessionGen == sessionGeneration else { return }
             requiresLogin = true
             errorMessage = "会话已过期，请重新登录统一身份认证。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard sessionGen == sessionGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -1359,6 +1367,7 @@ struct CampusVenueView: View {
                         .foregroundStyle(Color.campusMuted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
             }
         }
         .padding(.horizontal, 14)

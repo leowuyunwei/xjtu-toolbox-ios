@@ -950,6 +950,7 @@ final class DzTranscriptStore: ObservableObject {
 
     let api = DzpzTranscriptAPI()
     private var loadGeneration = 0
+    private var sessionGeneration = 0
 
     private static let stampFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -970,6 +971,7 @@ final class DzTranscriptStore: ObservableObject {
 
     func resetForLogout() {
         loadGeneration += 1
+        sessionGeneration += 1
         api.resetForLogout()
         typeOptions = []
         formContext = nil
@@ -1009,12 +1011,12 @@ final class DzTranscriptStore: ObservableObject {
 
     func generate(option: TranscriptTypeOption) async {
         guard !isGenerating else { return }
-        let gen = loadGeneration
+        let sessionGen = sessionGeneration
         isGenerating = true
         errorMessage = nil
         requiresLogin = false
         defer {
-            if gen == loadGeneration {
+            if sessionGen == sessionGeneration {
                 isGenerating = false
                 progressText = nil
             }
@@ -1027,7 +1029,7 @@ final class DzTranscriptStore: ObservableObject {
                 ctx = cached
             } else {
                 let loaded = try await api.loadCreateForm(workflowId: DzpzTranscriptAPI.undergradWorkflowId)
-                guard gen == loadGeneration else { return }
+                guard sessionGen == sessionGeneration else { return }
                 formContext = loaded
                 typeOptions = loaded.typeOptions
                 ctx = loaded
@@ -1035,13 +1037,13 @@ final class DzTranscriptStore: ObservableObject {
 
             progressText = "2/6 查询学籍与模板信息…"
             let linkage = try await api.getLinkageData(ctx: ctx, typeValue: option.id)
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
 
             progressText = "3/6 创建电子凭证申请单…"
             // Clear cached form context immediately before consuming it so mid-workflow failures never reuse a stale token.
             formContext = nil
             let draft = try await api.submitCreate(ctx: ctx, linkage: linkage, typeValue: option.id)
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
 
             progressText = "4/6 正在生成官方签章成绩单…"
             try await api.generatePreviewPdf(
@@ -1049,29 +1051,29 @@ final class DzTranscriptStore: ObservableObject {
                 typeValue: option.id,
                 requestId: draft.requestId
             )
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
 
             progressText = "5/6 确认签章并获取下载地址…"
             let forwarded = try await api.reloadAndForward(ctx: ctx, firstResult: draft, typeValue: option.id)
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
             let dl = try await api.getDownloadInfo(secondResult: forwarded)
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
 
             progressText = "6/6 下载官方 PDF 文件…"
             let pdfData = try await api.downloadPdf(url: dl.downloadUrl)
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
 
             let saved = try savePDF(data: pdfData, optionName: option.name)
             reloadSavedFiles()
             previewFile = saved
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
             requiresLogin = true
             errorMessage = "电子凭证会话已过期，请先完成统一身份认证。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
-            guard gen == loadGeneration else { return }
+            guard sessionGen == sessionGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -1152,6 +1154,7 @@ struct TranscriptGeneratorView: View {
     @ObservedObject var transcriptStore: DzTranscriptStore
     @State private var showPortalWeb = false
     @State private var shareTarget: SavedTranscriptFile?
+    @State private var deleteTarget: SavedTranscriptFile?
 
     var body: some View {
         ScrollView {
@@ -1281,7 +1284,7 @@ struct TranscriptGeneratorView: View {
                                 .accessibilityLabel("分享成绩单")
 
                                 Button {
-                                    transcriptStore.deleteSavedFile(file)
+                                    deleteTarget = file
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.system(size: 14, weight: .semibold))
@@ -1354,6 +1357,22 @@ struct TranscriptGeneratorView: View {
         }
         .sheet(isPresented: $showPortalWeb) {
             SharedSessionWebSheet(url: DzpzTranscriptAPI.portalURL, title: "电子凭证系统")
+        }
+        .alert("删除已保存的成绩单？", isPresented: Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }
+        )) {
+            Button("取消", role: .cancel) {
+                deleteTarget = nil
+            }
+            Button("删除", role: .destructive) {
+                if let target = deleteTarget {
+                    transcriptStore.deleteSavedFile(target)
+                }
+                deleteTarget = nil
+            }
+        } message: {
+            Text("「\(deleteTarget?.title ?? "")」将从本地移除，需要时可重新生成。")
         }
     }
 

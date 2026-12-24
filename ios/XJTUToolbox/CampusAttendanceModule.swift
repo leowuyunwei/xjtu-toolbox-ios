@@ -1107,8 +1107,11 @@ final class CampusAttendanceStore: ObservableObject {
         return (normal, late, absent, leave, rate)
     }
 
+    private var sessionGeneration = 0
+
     func resetForLogout() {
         loadGeneration += 1
+        sessionGeneration += 1
         api.resetForLogout()
         terms = []
         selectedTermId = nil
@@ -1238,38 +1241,48 @@ final class CampusAttendanceStore: ObservableObject {
     }
 
     func withdrawLeave(_ item: AttendanceLeaveItem, reason: String) async {
+        guard !isMutating else { return }
+        let sessionGen = sessionGeneration
         isMutating = true
         errorMessage = nil
         infoMessage = nil
-        defer { isMutating = false }
+        defer { if sessionGen == sessionGeneration { isMutating = false } }
         do {
             try await api.withdrawLeave(leaveId: item.id, reason: reason)
+            guard sessionGen == sessionGeneration else { return }
             infoMessage = "已撤回请假申请"
             await loadLeaves()
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard sessionGen == sessionGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func cancelLeave(_ item: AttendanceLeaveItem) async {
+        guard !isMutating else { return }
+        let sessionGen = sessionGeneration
         isMutating = true
         errorMessage = nil
         infoMessage = nil
-        defer { isMutating = false }
+        defer { if sessionGen == sessionGeneration { isMutating = false } }
         do {
             try await api.cancelLeave(leaveId: item.id)
+            guard sessionGen == sessionGeneration else { return }
             infoMessage = "已完成销假提交"
             await loadLeaves()
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard sessionGen == sessionGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func toggleWebVPN() async {
+        sessionGeneration += 1
+        isMutating = false
         api.usingWebVPN.toggle()
         usingWebVPN = api.usingWebVPN
         streams = []

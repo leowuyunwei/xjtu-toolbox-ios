@@ -1096,6 +1096,9 @@ final class JwappScoreAPI {
                 }
                 throw CampusAPIError.loginRequired
             }
+            guard (200..<300).contains(status) else {
+                throw CampusAPIError.service("移动教务服务返回 HTTP \(status)。")
+            }
             guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw CampusAPIError.invalidResponse("移动教务返回数据异常。")
             }
@@ -1240,6 +1243,9 @@ final class JwappScoreStore: ObservableObject {
             guard gen == generation else { return }
             detailsByGradeId[grade.id] = .failed("移动教务会话暂未就绪，请刷新后重试。")
         } catch where CampusAPI.isCancellationError(error) {
+            if gen == generation {
+                detailsByGradeId.removeValue(forKey: grade.id)
+            }
             return
         } catch {
             guard gen == generation else { return }

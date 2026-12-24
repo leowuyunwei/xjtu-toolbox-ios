@@ -1319,13 +1319,27 @@ struct CampusActivitiesView: View {
                 if tabIndex == 0 {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
-                            TextField("搜索活动名称（如：讲座、志愿、沙龙）", text: $activityStore.keyword)
-                                .submitLabel(.search)
-                                .onSubmit {
-                                    Task { await activityStore.loadActivities(reset: true) }
+                            HStack(spacing: 6) {
+                                TextField("搜索活动名称（如：讲座、志愿、沙龙）", text: $activityStore.keyword)
+                                    .submitLabel(.search)
+                                    .onSubmit {
+                                        Task { await activityStore.loadActivities(reset: true) }
+                                    }
+                                if !activityStore.keyword.isEmpty {
+                                    Button {
+                                        activityStore.keyword = ""
+                                        Task { await activityStore.loadActivities(reset: true) }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.subheadline)
+                                            .foregroundStyle(Color.campusMuted)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("清空搜索词")
                                 }
-                                .padding(10)
-                                .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .padding(10)
+                            .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 10))
                             Button {
                                 Task { await activityStore.loadActivities(reset: true) }
                             } label: {
@@ -1782,51 +1796,67 @@ private struct SsActivityDetailSheet: View {
     }
 
     private func runApply() async {
+        guard !isActionRunning else { return }
         isActionRunning = true
         errorMessage = nil
         feedbackMessage = nil
         defer { isActionRunning = false }
         do {
             try await activityStore.api.apply(id: activityId)
+            guard !Task.isCancelled else { return }
             feedbackMessage = "报名成功"
             await reloadDetail()
+            guard !Task.isCancelled else { return }
             await activityStore.loadMyApplies()
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     private func runCancel() async {
+        guard !isActionRunning else { return }
         isActionRunning = true
         errorMessage = nil
         feedbackMessage = nil
         defer { isActionRunning = false }
         do {
             try await activityStore.api.cancelApply(id: activityId)
+            guard !Task.isCancelled else { return }
             feedbackMessage = "已取消报名"
             await reloadDetail()
+            guard !Task.isCancelled else { return }
             await activityStore.loadMyApplies()
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     private func runSignIn() async {
+        guard !isActionRunning else { return }
+        let code = signInCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else {
+            errorMessage = "请输入现场签到验证码。"
+            return
+        }
         isActionRunning = true
         errorMessage = nil
         feedbackMessage = nil
         defer { isActionRunning = false }
         do {
-            try await activityStore.api.signIn(id: activityId, code: signInCode)
+            try await activityStore.api.signIn(id: activityId, code: code)
+            guard !Task.isCancelled else { return }
             feedbackMessage = "签到成功"
             await reloadDetail()
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }

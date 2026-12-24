@@ -731,6 +731,7 @@ struct StudentProfileHeaderCard: View {
 struct CampusStudentArchiveDetailView: View {
     @ObservedObject var profileStore: CampusProfileStore
     @State private var copiedToast: String?
+    @State private var toastDismissTask: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
@@ -790,6 +791,10 @@ struct CampusStudentArchiveDetailView: View {
         .task {
             await profileStore.load(force: false, silent: false)
         }
+        .onDisappear {
+            toastDismissTask?.cancel()
+            toastDismissTask = nil
+        }
     }
 
     private func heroCard(_ profile: CampusStudentProfile) -> some View {
@@ -812,6 +817,7 @@ struct CampusStudentArchiveDetailView: View {
                             .foregroundStyle(.white.opacity(0.92))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("复制学号")
                 }
                 HStack(spacing: 6) {
                     if let campus = profile.campusName.nilIfBlank {
@@ -955,7 +961,7 @@ struct CampusStudentArchiveDetailView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if let dialURL = URL(string: "tel://\(tel.filter { $0.isNumber || $0 == "+" })") {
+                    if let dialURL = dialableURL(from: tel) {
                         Link(destination: dialURL) {
                             Text("拨号")
                                 .font(.caption2.weight(.semibold))
@@ -1002,6 +1008,7 @@ struct CampusStudentArchiveDetailView: View {
                         .foregroundStyle(Color.campusBlue)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("复制\(label)")
             }
         }
     }
@@ -1009,5 +1016,34 @@ struct CampusStudentArchiveDetailView: View {
     private func copyText(_ value: String, label: String) {
         UIPasteboard.general.string = value
         copiedToast = "已复制\(label)"
+        toastDismissTask?.cancel()
+        toastDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if !Task.isCancelled {
+                copiedToast = nil
+            }
+        }
+    }
+
+    private func dialableURL(from raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extRegex = try? NSRegularExpression(pattern: "(?:转|分机|ext\\.?)", options: [.caseInsensitive])
+        let fullRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let mainPart: String
+        let extPart: String
+        if let match = extRegex?.firstMatch(in: trimmed, range: fullRange),
+           let range = Range(match.range, in: trimmed) {
+            mainPart = String(trimmed[..<range.lowerBound])
+            extPart = String(trimmed[range.upperBound...])
+        } else {
+            mainPart = trimmed
+            extPart = ""
+        }
+        let cleanedMain = mainPart.filter { $0.isNumber || $0 == "+" || $0 == "-" }
+        let mainDigits = cleanedMain.filter(\.isNumber)
+        guard mainDigits.count >= 4 else { return nil }
+        let extDigits = extPart.filter(\.isNumber)
+        let dialString = extDigits.isEmpty ? cleanedMain : "\(cleanedMain),\(extDigits)"
+        return URL(string: "tel://\(dialString)")
     }
 }

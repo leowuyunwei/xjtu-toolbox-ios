@@ -848,6 +848,16 @@ struct SchoolCourseSearchView: View {
                     .textFieldStyle(.plain)
                     .submitLabel(.search)
                     .onSubmit { Task { await courseStore.search() } }
+                if !courseStore.filter.courseName.isEmpty {
+                    Button {
+                        courseStore.filter.courseName = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Color.campusMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空课程名")
+                }
             }
             Divider()
             HStack(spacing: 10) {
@@ -857,6 +867,16 @@ struct SchoolCourseSearchView: View {
                     .textFieldStyle(.plain)
                     .submitLabel(.search)
                     .onSubmit { Task { await courseStore.search() } }
+                if !courseStore.filter.teacher.isEmpty {
+                    Button {
+                        courseStore.filter.teacher = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Color.campusMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空教师姓名")
+                }
             }
             Divider()
             HStack(spacing: 10) {
@@ -1206,6 +1226,7 @@ struct SchoolCourseDetailSheet: View {
     @EnvironmentObject private var store: CampusStore
     @Environment(\.dismiss) private var dismiss
     @State private var copiedBanner = false
+    @State private var copyResetTask: Task<Void, Never>?
 
     private var cleanedCourseName: String {
         let stripped = item.courseName
@@ -1270,6 +1291,13 @@ struct SchoolCourseDetailSheet: View {
                                 Button {
                                     UIPasteboard.general.string = "\(item.courseName) \(loc)"
                                     copiedBanner = true
+                                    copyResetTask?.cancel()
+                                    copyResetTask = Task {
+                                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                        if !Task.isCancelled {
+                                            copiedBanner = false
+                                        }
+                                    }
                                 } label: {
                                     Label(copiedBanner ? "已复制" : "复制", systemImage: copiedBanner ? "checkmark" : "doc.on.doc")
                                         .font(.caption.weight(.semibold))
@@ -1349,6 +1377,10 @@ struct SchoolCourseDetailSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
                 }
+            }
+            .onDisappear {
+                copyResetTask?.cancel()
+                copyResetTask = nil
             }
         }
     }
