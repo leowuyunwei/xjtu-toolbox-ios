@@ -893,6 +893,7 @@ final class CampusTextbookStore: ObservableObject {
 
     let api = CampusTextbookAPI()
     private var searchGeneration = 0
+    private var sessionGeneration = 0
     private let pageSize = 20
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
@@ -900,6 +901,8 @@ final class CampusTextbookStore: ObservableObject {
     }
 
     func toggleWebVPN() async {
+        searchGeneration += 1
+        errorMessage = nil
         api.usingWebVPN.toggle()
         usingWebVPN = api.usingWebVPN
         api.resetForLogout()
@@ -914,6 +917,7 @@ final class CampusTextbookStore: ObservableObject {
 
     func resetForLogout() {
         searchGeneration += 1
+        sessionGeneration += 1
         api.resetForLogout()
         query = ""
         results = []
@@ -995,9 +999,11 @@ final class CampusTextbookStore: ObservableObject {
         if let ssno = book.ssno?.nilIfBlank {
             return ssno
         }
+        let sessionGen = sessionGeneration
         isResolvingReader = true
-        defer { isResolvingReader = false }
+        defer { if sessionGen == sessionGeneration { isResolvingReader = false } }
         let fetched = try await api.fetchSsno(for: book)
+        guard sessionGen == sessionGeneration else { return nil }
         usingWebVPN = api.usingWebVPN
         if let fetched, let idx = results.firstIndex(where: { $0.id == book.id }) {
             results[idx].ssno = fetched
@@ -1117,6 +1123,11 @@ struct CampusTextbookView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("教材教参")
         .navigationBarTitleDisplayMode(.inline)
+        .safeRefreshable {
+            if !textbookStore.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                await textbookStore.search()
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
@@ -1189,6 +1200,7 @@ struct CampusTextbookView: View {
                         .foregroundStyle(Color.campusMuted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
             }
 
             Button {

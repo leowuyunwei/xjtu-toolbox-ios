@@ -207,6 +207,7 @@ struct LibraryView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                .accessibilityLabel("图书馆更多选项")
             }
         }
         .task {
@@ -364,6 +365,7 @@ struct LibraryView: View {
                             .background(Color.campusCanvas, in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("刷新预约状态")
                 }
             }
 

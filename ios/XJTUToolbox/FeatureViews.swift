@@ -160,14 +160,17 @@ struct GradeView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .disabled(store.isLoading)
+                    .accessibilityLabel("刷新成绩")
                 }
 
                 if !store.isAuthenticated {
                     LoginPrompt(title: "连接教务系统查看成绩", detail: "使用学校统一身份认证登录。", target: .jwxt)
                 } else if store.grades.isEmpty && store.isLoading {
                     ProgressView("正在读取成绩…").frame(maxWidth: .infinity).padding(24)
-                } else if displayedGrades.isEmpty {
+                } else if store.grades.isEmpty {
                     EmptyState(icon: "graduationcap", title: "暂时没有成绩记录", detail: "请稍后刷新，或确认教务系统已发布成绩。")
+                } else if displayedGrades.isEmpty {
+                    EmptyState(icon: "magnifyingglass", title: "没有匹配的成绩记录", detail: "可清空搜索词或切换「全部学期」查看全部成绩。")
                 } else {
                     ForEach(displayedGrades) { grade in
                         GradeItemCard(
@@ -510,6 +513,7 @@ private struct CampusCardContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: card.selectedRange) { _, _ in
+                    guard store.isAuthenticated || card.cardInfo != nil else { return }
                     Task { await card.refresh() }
                 }
 
@@ -527,6 +531,7 @@ private struct CampusCardContentView: View {
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
+                        .accessibilityLabel("刷新校园卡")
                     }
                 }
 
@@ -644,7 +649,7 @@ private struct CampusCardContentView: View {
             }
 
             if let info = card.cardInfo, !info.account.isEmpty || !info.expireDate.isEmpty {
-                Text(["卡号 \(info.account)", info.expireDate.isEmpty ? nil : "有效期 \(info.expireDate)"].compactMap { $0 }.joined(separator: " · "))
+                Text([info.account.isEmpty ? nil : "卡号 \(info.account)", info.expireDate.isEmpty ? nil : "有效期 \(info.expireDate)"].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2)
                     .foregroundStyle(Color.white.opacity(0.86))
             } else {

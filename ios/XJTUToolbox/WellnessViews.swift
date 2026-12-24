@@ -468,6 +468,7 @@ struct MoodJournalView: View {
     @State private var releaseMessage: String?
     @State private var entries: [MoodJournalEntry] = []
     @State private var pendingDeleteEntry: MoodJournalEntry?
+    @State private var flyAwayTask: Task<Void, Never>?
 
     private static let entriesKey = "campus.moodEntries.v1"
 
@@ -502,7 +503,13 @@ struct MoodJournalView: View {
             }
             .padding(20)
         }
+        .scrollDismissesKeyboard(.interactively)
         .onAppear(perform: loadEntries)
+        .onDisappear {
+            flyAwayTask?.cancel()
+            flyAwayTask = nil
+            isFlyingAway = false
+        }
         .alert("删除这条心情微记？", isPresented: Binding(
             get: { pendingDeleteEntry != nil },
             set: { if !$0 { pendingDeleteEntry = nil } }
@@ -659,6 +666,7 @@ struct MoodJournalView: View {
                                     .font(.caption)
                                     .foregroundStyle(Color.campusMuted)
                             }
+                            .accessibilityLabel("删除这条心情微记")
                         }
                         Text(entry.text)
                             .font(.subheadline)
@@ -674,12 +682,16 @@ struct MoodJournalView: View {
     private func flyAwayWorry() {
         let gen = UINotificationFeedbackGenerator()
         gen.notificationOccurred(.success)
+        let mood = selectedMood
+        flyAwayTask?.cancel()
         withAnimation(.easeInOut(duration: 0.45)) {
             isFlyingAway = true
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+        flyAwayTask = Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
             worryText = ""
-            releaseMessage = "烦恼已经带着风飞远了。\(selectedMood.response)"
+            releaseMessage = "烦恼已经带着风飞远了。\(mood.response)"
             withAnimation(.easeOut(duration: 0.25)) {
                 isFlyingAway = false
             }

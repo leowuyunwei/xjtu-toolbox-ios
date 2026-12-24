@@ -765,6 +765,7 @@ struct LmsView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .disabled(lms.isLoading)
+                .accessibilityLabel("刷新思源学堂")
             }
         }
     }
@@ -921,6 +922,7 @@ struct LmsCourseDetailView: View {
     @State private var previewFile: PreviewableLocalFile?
     @State private var downloadingUploadId: Int?
     @State private var downloadError: String?
+    @State private var loadGeneration = 0
 
     var body: some View {
         ScrollView {
@@ -1038,6 +1040,7 @@ struct LmsCourseDetailView: View {
     }
 
     private func downloadAndPreview(_ upload: LmsUploadItem) async {
+        guard downloadingUploadId == nil else { return }
         downloadingUploadId = upload.id
         downloadError = nil
         defer { downloadingUploadId = nil }
@@ -1052,13 +1055,17 @@ struct LmsCourseDetailView: View {
     }
 
     private func loadCourseData() async {
+        loadGeneration += 1
+        let gen = loadGeneration
         isLoading = true
         errorText = nil
-        defer { isLoading = false }
+        defer { if gen == loadGeneration { isLoading = false } }
         do {
             let acts = try await lms.api.fetchCourseActivities(courseId: courseId)
+            guard gen == loadGeneration else { return }
             activities = acts
             if let buls = try? await lms.api.fetchCourseBulletins(courseId: courseId) {
+                guard gen == loadGeneration else { return }
                 bulletins = buls
             }
             if !didApplyInitialHighlight,
@@ -1071,6 +1078,7 @@ struct LmsCourseDetailView: View {
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             errorText = error.localizedDescription
         }
     }
@@ -1095,6 +1103,7 @@ private struct LmsActivityDetailSheet: View {
     @State private var h5Target: IdentifiableURL?
     @State private var mediaTarget: PlayableMediaItem?
     @State private var showForumSheet = false
+    @State private var loadGeneration = 0
 
     var body: some View {
         NavigationStack {
@@ -1409,33 +1418,44 @@ private struct LmsActivityDetailSheet: View {
     }
 
     private func reloadActivity() async {
+        loadGeneration += 1
+        let gen = loadGeneration
         isLoading = true
         errorText = nil
         defer {
-            isLoading = false
-            isLoadingVideos = false
+            if gen == loadGeneration {
+                isLoading = false
+                isLoadingVideos = false
+            }
         }
         do {
             let loaded = try await lms.api.fetchActivityDetail(activityId: brief.id, brief: brief)
+            guard gen == loadGeneration else { return }
             detail = loaded.detail
             submissions = loaded.submissions
             if loaded.detail.type == "homework", !loaded.detail.isClosed {
-                studentId = await lms.api.resolvedStudentId()
+                let sid = await lms.api.resolvedStudentId()
+                guard gen == loadGeneration else { return }
+                studentId = sid
             }
             if !loaded.detail.inlineReplayVideos.isEmpty {
                 replayVideos = loaded.detail.inlineReplayVideos
             } else if let rc = loaded.detail.replayCode, !rc.isEmpty {
                 isLoadingVideos = true
-                replayVideos = (try? await lms.api.fetchReplayVideos(activityId: loaded.detail.id, replayCode: rc)) ?? []
+                let videos = (try? await lms.api.fetchReplayVideos(activityId: loaded.detail.id, replayCode: rc)) ?? []
+                guard gen == loadGeneration else { return }
+                replayVideos = videos
             }
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration else { return }
             errorText = error.localizedDescription
         }
     }
 
     private func downloadAndPreview(_ upload: LmsUploadItem, marked: Bool) async {
+        guard downloadingUploadId == nil && downloadingMarkedId == nil else { return }
         if marked { downloadingMarkedId = upload.id } else { downloadingUploadId = upload.id }
         downloadError = nil
         defer {
@@ -1466,21 +1486,36 @@ struct SchoolCalendarView: View {
                 }
 
                 if !calendarStore.terms.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(calendarStore.terms) { term in
-                                let active = calendarStore.selectedTerm?.id == term.id
-                                Button {
-                                    calendarStore.selectedTermId = term.id
-                                } label: {
-                                    Text(term.termName)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(active ? Color.white : Color.campusInk)
-                                        .padding(.horizontal, 13)
-                                        .padding(.vertical, 8)
-                                        .background(active ? Color.campusBlue : Color.campusSurface, in: Capsule())
+                    ScrollViewReader { termProxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(calendarStore.terms) { term in
+                                    let active = calendarStore.selectedTerm?.id == term.id
+                                    Button {
+                                        calendarStore.selectedTermId = term.id
+                                    } label: {
+                                        Text(term.termName)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(active ? Color.white : Color.campusInk)
+                                            .padding(.horizontal, 13)
+                                            .padding(.vertical, 8)
+                                            .background(active ? Color.campusBlue : Color.campusSurface, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(term.id)
                                 }
-                                .buttonStyle(.plain)
+                            }
+                        }
+                        .onAppear {
+                            if let id = calendarStore.selectedTerm?.id {
+                                termProxy.scrollTo(id, anchor: .center)
+                            }
+                        }
+                        .onChange(of: calendarStore.selectedTermId) { _, target in
+                            if !target.isEmpty {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    termProxy.scrollTo(target, anchor: .center)
+                                }
                             }
                         }
                     }
@@ -1563,6 +1598,17 @@ struct SchoolCalendarView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("校历与作息")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await calendarStore.loadIfNeeded(force: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(calendarStore.isLoading)
+                .accessibilityLabel("刷新校历")
+            }
+        }
     }
 
     private func termProgressCard(_ term: SchoolCalendarTerm) -> some View {
@@ -1650,6 +1696,7 @@ private struct WebVPNPresetSite: Identifiable {
 struct WebVPNToolView: View {
     @State private var inputText: String = ""
     @State private var copiedHint = false
+    @State private var copyResetTask: Task<Void, Never>?
     @State private var previewURL: IdentifiableURL?
 
     private let presets: [WebVPNPresetSite] = [
@@ -1727,6 +1774,7 @@ struct WebVPNToolView: View {
                                     .foregroundStyle(Color.campusMuted)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("清空网址")
                         }
                     }
                     .padding(12)
@@ -1752,6 +1800,13 @@ struct WebVPNToolView: View {
                             Button {
                                 UIPasteboard.general.string = res.url
                                 copiedHint = true
+                                copyResetTask?.cancel()
+                                copyResetTask = Task {
+                                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                    if !Task.isCancelled {
+                                        copiedHint = false
+                                    }
+                                }
                             } label: {
                                 Label(copiedHint ? "已复制" : "复制链接", systemImage: copiedHint ? "checkmark" : "doc.on.doc")
                                     .font(.caption.weight(.semibold))
@@ -1778,6 +1833,8 @@ struct WebVPNToolView: View {
                 .padding(16)
                 .campusCard()
                 .onChange(of: inputText) { _, _ in
+                    copyResetTask?.cancel()
+                    copyResetTask = nil
                     copiedHint = false
                 }
 
@@ -1827,6 +1884,10 @@ struct WebVPNToolView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("WebVPN 工具")
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
     }
 }
 
@@ -1883,6 +1944,7 @@ struct SharedSessionWebSheet: View {
                         Image(systemName: "chevron.backward")
                     }
                     .disabled(!canGoBack)
+                    .accessibilityLabel("后退")
 
                     Button {
                         navCommand = .goForward
@@ -1891,6 +1953,7 @@ struct SharedSessionWebSheet: View {
                         Image(systemName: "chevron.forward")
                     }
                     .disabled(!canGoForward)
+                    .accessibilityLabel("前进")
 
                     Button {
                         pageError = nil
@@ -1899,6 +1962,7 @@ struct SharedSessionWebSheet: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    .accessibilityLabel("重新加载")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
