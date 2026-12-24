@@ -868,7 +868,7 @@ struct ToolsView: View {
 
     private enum ToolDestination: Hashable {
         case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, transcript, attendance, degree, textbook, studyArchive, evaluation, faculty
-        case library, venue, card, inbox, activities, fitness, calendar, bus, yellowPage, qrLogin, webvpn
+        case library, venue, card, inbox, activities, fitness, calendar, reminders, bus, yellowPage, qrLogin, webvpn
         case breathing, moodJournal, mindfulFocus, comfortNote
     }
 
@@ -905,7 +905,8 @@ struct ToolsView: View {
         ToolEntry(section: .life, title: "校园消息", subtitle: "一网通办待办与通知", icon: "bell.badge.fill", color: Color.campusPurple, keywords: "ywtb 通知 待办 预约", destination: .inbox),
         ToolEntry(section: .life, title: "校园活动", subtitle: "智慧社区报名与签到", icon: "sparkles.rectangle.stack.fill", color: Color.campusGreen, keywords: "报名 签到 积分 证明", destination: .activities),
         ToolEntry(section: .life, title: "体测成绩", subtitle: "年度体质健康明细", icon: "figure.run", color: Color.campusGreen, keywords: "体测 体育 成绩", destination: .fitness),
-        ToolEntry(section: .life, title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, keywords: "放假 作息 时间表", destination: .calendar),
+        ToolEntry(section: .life, title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, keywords: "放假 作息 时间表 原图", destination: .calendar),
+        ToolEntry(section: .life, title: "智能提醒", subtitle: "课前·考试·DDL 本地通知", icon: "bell.and.waves.left.and.right.fill", color: Color.campusOrange, keywords: "提醒 通知 闹钟 ddl 课前 考前", destination: .reminders),
         ToolEntry(section: .life, title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, keywords: "班车 创新港 兴庆 雁塔", destination: .bus),
         ToolEntry(section: .life, title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, keywords: "电话 部门 办公", destination: .yellowPage),
         ToolEntry(section: .life, title: "电脑扫码登录", subtitle: "扫码授权网页统一认证", icon: "qrcode.viewfinder", color: Color.campusBlue, keywords: "cas 二维码 授权 网页", destination: .qrLogin),
@@ -1036,6 +1037,7 @@ struct ToolsView: View {
         case .activities: CampusActivitiesView(activityStore: store.activities)
         case .fitness: FitnessScoreView(fitnessStore: store.fitness)
         case .calendar: SchoolCalendarView(calendarStore: store.calendar)
+        case .reminders: CampusReminderSettingsView()
         case .bus: CampusBusView(busStore: store.bus)
         case .yellowPage: CampusYellowPageView(store: store.yellowPage)
         case .qrLogin: CampusQrLoginView()
@@ -1082,6 +1084,10 @@ struct ProfileView: View {
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: LibraryView(library: store.library)) {
                         ProfileRow(icon: "chair.lounge.fill", title: "图书馆选座", detail: "支持兴庆 / 雁塔 / 创新港预约、换座与签到", showsChevron: true)
+                    }
+                    Divider().padding(.leading, 56)
+                    NavigationLink(destination: CampusReminderSettingsView()) {
+                        ProfileRow(icon: "bell.and.waves.left.and.right.fill", title: "智能日程提醒", detail: "课前、考试、思源待办与自建日程本地通知", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: CampusQrLoginView()) {
@@ -1165,7 +1171,8 @@ private enum CampusTempCacheManager {
         "library-plan-cache",
         "empty-room-cdn",
         "empty-room-direct-day",
-        "school-calendar-v1.json"
+        "school-calendar-v1.json",
+        "school-calendar-images"
     ]
 
     private static var cachesRoot: URL? {
@@ -1291,7 +1298,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.29"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.30"
     }
 }
 

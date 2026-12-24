@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 import WebKit
@@ -751,6 +752,286 @@ final class SchoolCalendarStore: ObservableObject {
     private func writeDiskCache(_ list: [SchoolCalendarTerm]) {
         guard let url = diskCacheURL, let data = try? JSONEncoder().encode(list) else { return }
         try? data.write(to: url, options: .atomic)
+    }
+}
+
+// MARK: - Official Dean's Office School Calendar High-Res Images (`dean.xjtu.edu.cn/xxfw/xl.htm`)
+
+struct SchoolCalendarImage: Identifiable, Equatable, Codable {
+    var id: String { url }
+    var year: String?
+    let url: String
+
+    var label: String {
+        if let year, !year.isEmpty { return "\(year) 学年校历" }
+        return "官方校历原图"
+    }
+
+    var fileExtension: String {
+        let base = url.split(separator: "?").first.map(String.init) ?? url
+        let ext = base.split(separator: ".").last?.lowercased() ?? "jpg"
+        return ["jpg", "jpeg", "png"].contains(ext) ? ext : "jpg"
+    }
+
+    var fileName: String {
+        "西安交通大学校历-\(year ?? "最新").\(fileExtension)"
+    }
+}
+
+@MainActor
+final class SchoolCalendarImageStore: ObservableObject {
+    static let pageURL = URL(string: "https://dean.xjtu.edu.cn/xxfw/xl.htm")!
+
+    @Published private(set) var images: [SchoolCalendarImage] = []
+    @Published var selectedImageURL: String = ""
+    @Published private(set) var loadedImageData: [String: Data] = [:]
+    @Published private(set) var isLoadingList = false
+    @Published private(set) var isLoadingImage = false
+    @Published var errorMessage: String?
+
+    private var listGeneration = 0
+    private var imageGeneration = 0
+    private var usingWebVPN = false
+
+    private static let anchorRegex = try? NSRegularExpression(
+        pattern: #"<a\b([^>]*href\s*=\s*["']([^"']+)["'][^>]*)>([\s\S]*?)</a>"#,
+        options: [.caseInsensitive]
+    )
+    private static let imgTagRegex = try? NSRegularExpression(pattern: #"<img\b"#, options: [.caseInsensitive])
+    private static let titleAttrRegex = try? NSRegularExpression(pattern: #"title\s*=\s*["']([^"']+)["']"#, options: [.caseInsensitive])
+    private static let imageExtRegex = try? NSRegularExpression(pattern: #"\.(?:jpe?g|png)(?:\?|$)"#, options: [.caseInsensitive])
+    private static let yearRegex = try? NSRegularExpression(pattern: #"(\d{4})-(\d{4})"#)
+
+    private var cacheDirectory: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("school-calendar-images", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    var selectedImage: SchoolCalendarImage? {
+        images.first(where: { $0.url == selectedImageURL }) ?? images.first
+    }
+
+    var currentImageData: Data? {
+        guard let target = selectedImage else { return nil }
+        return loadedImageData[target.url]
+    }
+
+    func loadList(force: Bool = false) async {
+        if !force && !images.isEmpty {
+            await loadSelectedImage(force: false)
+            return
+        }
+        listGeneration += 1
+        let gen = listGeneration
+        isLoadingList = true
+        errorMessage = nil
+        defer { if gen == listGeneration { isLoadingList = false } }
+
+        do {
+            let (htmlData, _) = try await fetchData(url: Self.pageURL, referer: nil)
+            guard gen == listGeneration, !Task.isCancelled else { return }
+            let html = String(data: htmlData, encoding: .utf8)
+                ?? String(data: htmlData, encoding: .isoLatin1)
+                ?? ""
+            let parsed = Self.parseImages(html: html, baseURL: Self.pageURL)
+            guard !parsed.isEmpty else {
+                errorMessage = "未在教务处页面找到可显示的校历原图。"
+                return
+            }
+            images = parsed
+            if !parsed.contains(where: { $0.url == selectedImageURL }), let first = parsed.first {
+                selectedImageURL = first.url
+            }
+            await loadSelectedImage(force: false)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
+        } catch {
+            guard gen == listGeneration else { return }
+            errorMessage = "加载校历目录失败：\(error.localizedDescription)"
+        }
+    }
+
+    func selectImage(_ image: SchoolCalendarImage) async {
+        selectedImageURL = image.url
+        await loadSelectedImage(force: false)
+    }
+
+    func loadSelectedImage(force: Bool = false) async {
+        guard let target = selectedImage else { return }
+        if !force, loadedImageData[target.url] != nil { return }
+        imageGeneration += 1
+        let gen = imageGeneration
+        isLoadingImage = true
+        errorMessage = nil
+        defer { if gen == imageGeneration { isLoadingImage = false } }
+
+        let fileURL = cacheDirectory.appendingPathComponent("\(Self.sha256Hex(target.url)).img")
+        if !force,
+           let cached = try? Data(contentsOf: fileURL),
+           cached.count > 256 {
+            loadedImageData[target.url] = cached
+            return
+        }
+
+        guard let imgURL = URL(string: target.url) else {
+            errorMessage = "校历图片地址无效。"
+            return
+        }
+        do {
+            let (bytes, _) = try await fetchData(url: imgURL, referer: Self.pageURL.absoluteString)
+            guard gen == imageGeneration, !Task.isCancelled else { return }
+            guard bytes.count > 256 else {
+                errorMessage = "教务处返回的校历图片内容为空。"
+                return
+            }
+            loadedImageData[target.url] = bytes
+            try? bytes.write(to: fileURL, options: .atomic)
+        } catch where CampusAPI.isCancellationError(error) {
+            return
+        } catch {
+            guard gen == imageGeneration else { return }
+            errorMessage = "加载校历原图失败：\(error.localizedDescription)"
+        }
+    }
+
+    func temporaryShareURL(for image: SchoolCalendarImage) -> URL? {
+        guard let data = loadedImageData[image.url] else { return nil }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent(image.fileName)
+        do {
+            try data.write(to: out, options: .atomic)
+            return out
+        } catch {
+            return nil
+        }
+    }
+
+    private func fetchData(url: URL, referer: String?) async throws -> (Data, HTTPURLResponse?) {
+        let candidates: [URL]
+        if usingWebVPN {
+            let vpn = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) ?? url
+            candidates = [vpn]
+        } else {
+            let vpn = URL(string: WebVPNCodec.toVpnURL(url.absoluteString))
+            candidates = vpn.map { [url, $0] } ?? [url]
+        }
+
+        var lastError: Error?
+        for (idx, candidate) in candidates.enumerated() {
+            var req = URLRequest(url: candidate, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            req.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+            if let referer {
+                let resolvedRef = (candidate.host?.lowercased().contains("webvpn") == true)
+                    ? WebVPNCodec.toVpnURL(referer)
+                    : referer
+                req.setValue(resolvedRef, forHTTPHeaderField: "Referer")
+            }
+            do {
+                let (data, response) = try await URLSession.shared.data(for: req)
+                let http = response as? HTTPURLResponse
+                if let code = http?.statusCode, !(200..<300).contains(code) {
+                    throw CampusAPIError.service("教务处服务返回 HTTP \(code)")
+                }
+                if idx > 0 || candidate.host?.lowercased().contains("webvpn") == true {
+                    usingWebVPN = true
+                }
+                return (data, http)
+            } catch where CampusAPI.isCancellationError(error) {
+                throw error
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? CampusAPIError.service("无法访问教务处校历页面。")
+    }
+
+    static func parseImages(html: String, baseURL: URL) -> [SchoolCalendarImage] {
+        guard let anchorRegex, let imgTagRegex, let imageExtRegex else { return [] }
+        let fullRange = NSRange(html.startIndex..<html.endIndex, in: html)
+        var seen = Set<String>()
+        var rawList: [SchoolCalendarImage] = []
+
+        for match in anchorRegex.matches(in: html, range: fullRange) {
+            guard let attrsRange = Range(match.range(at: 1), in: html),
+                  let hrefRange = Range(match.range(at: 2), in: html),
+                  let innerRange = Range(match.range(at: 3), in: html) else {
+                continue
+            }
+            let inner = String(html[innerRange])
+            let innerNS = NSRange(inner.startIndex..<inner.endIndex, in: inner)
+            guard imgTagRegex.firstMatch(in: inner, range: innerNS) != nil else { continue }
+
+            let rawHref = String(html[hrefRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let resolved = URL(string: rawHref, relativeTo: baseURL)?.absoluteURL else { continue }
+            var abs = resolved.absoluteString
+            if abs.lowercased().hasPrefix("http://") {
+                abs = "https://" + abs.dropFirst("http://".count)
+            }
+            let absNS = NSRange(abs.startIndex..<abs.endIndex, in: abs)
+            guard imageExtRegex.firstMatch(in: abs, range: absNS) != nil else { continue }
+            guard seen.insert(abs).inserted else { continue }
+
+            let attrs = String(html[attrsRange])
+            var titleText = ""
+            if let titleAttrRegex,
+               let tm = titleAttrRegex.firstMatch(in: attrs, range: NSRange(attrs.startIndex..<attrs.endIndex, in: attrs)),
+               let tr = Range(tm.range(at: 1), in: attrs) {
+                titleText = String(attrs[tr])
+            }
+            let fileNamePart = abs.split(separator: "?").first.map(String.init)?.split(separator: "/").last.map(String.init) ?? ""
+            let matchedYear = extractYear(from: titleText) ?? extractYear(from: fileNamePart)
+            rawList.append(SchoolCalendarImage(year: matchedYear, url: abs))
+        }
+        return inferYears(rawList)
+    }
+
+    static func inferYears(_ images: [SchoolCalendarImage]) -> [SchoolCalendarImage] {
+        guard !images.isEmpty else { return [] }
+        func shift(_ year: String, delta: Int) -> String? {
+            let parts = year.split(separator: "-")
+            guard parts.count == 2, let a = Int(parts[0]), let b = Int(parts[1]) else { return nil }
+            return "\(a + delta)-\(b + delta)"
+        }
+        var years = images.map(\.year)
+        var expected: String?
+        for idx in years.indices {
+            if years[idx] == nil {
+                years[idx] = expected
+            }
+            if let current = years[idx] {
+                expected = shift(current, delta: -1)
+            } else {
+                expected = nil
+            }
+        }
+        if let firstKnown = years.firstIndex(where: { $0 != nil }), firstKnown > 0 {
+            for idx in stride(from: firstKnown - 1, through: 0, by: -1) {
+                if let next = years[idx + 1] {
+                    years[idx] = shift(next, delta: 1)
+                }
+            }
+        }
+        return images.enumerated().map { idx, img in
+            SchoolCalendarImage(year: years[idx], url: img.url)
+        }
+    }
+
+    private static func extractYear(from text: String) -> String? {
+        guard let yearRegex, !text.isEmpty else { return nil }
+        let ns = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let m = yearRegex.firstMatch(in: text, range: ns),
+              let r1 = Range(m.range(at: 1), in: text),
+              let r2 = Range(m.range(at: 2), in: text) else {
+            return nil
+        }
+        return "\(text[r1])-\(text[r2])"
+    }
+
+    private static func sha256Hex(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -1852,6 +2133,7 @@ final class LmsStore: ObservableObject {
     var onRequestLogin: (() -> Void)?
     var onPersistCookies: (() async -> Void)?
     var onAttemptSilentCasRenewal: (() async -> Bool)?
+    var onTodosUpdated: (() -> Void)?
 
     private static let todosCacheKey = "campus.lms.todos.v1"
     private static let coursesCacheKey = "campus.lms.courses.v1"
@@ -1906,6 +2188,7 @@ final class LmsStore: ObservableObject {
             guard gen == sessionGeneration else { return }
             todos = merged
             saveCache()
+            onTodosUpdated?()
             await onPersistCookies?()
         } catch {
             // Silent background sync on Home — do not surface an intrusive alert
@@ -1962,6 +2245,7 @@ final class LmsStore: ObservableObject {
             guard gen == sessionGeneration else { return }
             todos = merged
             saveCache()
+            onTodosUpdated?()
             await onPersistCookies?()
         } catch let error as CampusAPIError {
             guard gen == sessionGeneration else { return }

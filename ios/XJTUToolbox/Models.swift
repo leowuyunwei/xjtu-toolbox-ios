@@ -708,6 +708,7 @@ final class CampusStore: ObservableObject {
     let studyArchive = StudyArchiveStore()
     let profile = CampusProfileStore()
     let holidays = CampusHolidayStore()
+    let reminders = CampusReminderStore()
 
     var gpa: Double {
         Self.calculateGPA(for: grades)
@@ -779,6 +780,9 @@ final class CampusStore: ObservableObject {
         }
         lms.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
+        }
+        lms.onTodosUpdated = { [weak self] in
+            self?.resyncRemindersIfEnabled()
         }
         card.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
@@ -1070,6 +1074,7 @@ final class CampusStore: ObservableObject {
         isAuthenticated = false
         isCardPortalConnected = false
         refreshSavedAccountSummary()
+        Task { await self.reminders.clearAllReminders() }
     }
 
     func completeLibraryLogin(cookies: [HTTPCookie]) async {
@@ -1275,6 +1280,7 @@ final class CampusStore: ObservableObject {
         await api.persistCookies()
         lastUpdated = Date()
         saveCachedSnapshot()
+        resyncRemindersIfEnabled()
 
         if !failures.isEmpty {
             statusMessage = failures.joined(separator: "；")
@@ -1344,6 +1350,7 @@ final class CampusStore: ObservableObject {
         next.append(event)
         customEvents = sortCustomEvents(next)
         saveCustomEvents()
+        resyncRemindersIfEnabled()
     }
 
     func updateCustomEvent(_ event: CustomScheduleEvent) {
@@ -1355,11 +1362,29 @@ final class CampusStore: ObservableObject {
         }
         customEvents = sortCustomEvents(next)
         saveCustomEvents()
+        resyncRemindersIfEnabled()
     }
 
     func deleteCustomEvent(id: String) {
         customEvents.removeAll { $0.id == id }
         saveCustomEvents()
+        resyncRemindersIfEnabled()
+    }
+
+    func resyncRemindersIfEnabled() {
+        guard reminders.settings.isEnabled else { return }
+        Task { await self.resyncRemindersNow() }
+    }
+
+    func resyncRemindersNow() async {
+        await reminders.resync(
+            courses: courses,
+            exams: exams,
+            termMonday: termMondayDate(),
+            totalWeeks: totalWeeks,
+            lmsTodos: lms.todos,
+            customEvents: customEvents
+        )
     }
 
     private static let campusDayFormatter: DateFormatter = {

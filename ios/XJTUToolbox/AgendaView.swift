@@ -65,7 +65,11 @@ struct AgendaView: View {
         .navigationTitle("我的日程")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                NavigationLink(destination: CampusReminderSettingsView()) {
+                    Image(systemName: store.reminders.settings.isEnabled ? "bell.badge.fill" : "bell")
+                }
+                .accessibilityLabel("智能日程提醒")
                 Button {
                     showCreateSheet = true
                 } label: {

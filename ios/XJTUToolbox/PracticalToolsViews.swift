@@ -1477,6 +1477,7 @@ private struct LmsActivityDetailSheet: View {
 struct SchoolCalendarView: View {
     @ObservedObject var calendarStore: SchoolCalendarStore
     @State private var showBellSheet = false
+    @State private var showCalendarImagesSheet = false
 
     var body: some View {
         ScrollView {
@@ -1547,6 +1548,32 @@ struct SchoolCalendarView: View {
                 }
                 .buttonStyle(.plain)
 
+                Button {
+                    showCalendarImagesSheet = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .foregroundStyle(Color.campusBlue)
+                            .frame(width: 38, height: 38)
+                            .background(Color.campusBlue.opacity(0.11), in: RoundedRectangle(cornerRadius: 11))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("教务处官方高清原图校历")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.campusInk)
+                            Text("查看、双指缩放与保存历年整学年官方校历图")
+                                .font(.caption)
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(Color.campusMuted)
+                    }
+                    .padding(15)
+                    .campusCard()
+                }
+                .buttonStyle(.plain)
+
                 if calendarStore.isLoading && calendarStore.terms.isEmpty {
                     ProgressView("正在同步学校官方校历…").frame(maxWidth: .infinity).padding(24)
                 } else if let err = calendarStore.errorMessage {
@@ -1590,6 +1617,9 @@ struct SchoolCalendarView: View {
         }
         .sheet(isPresented: $showBellSheet) {
             BellScheduleSheet()
+        }
+        .sheet(isPresented: $showCalendarImagesSheet) {
+            SchoolCalendarImageViewerSheet()
         }
         .task { await calendarStore.loadIfNeeded(force: false) }
         .safeRefreshable {
@@ -1682,6 +1712,192 @@ private struct BellScheduleSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct ExportedCalendarImageFile: Identifiable {
+    var id: String { url.absoluteString }
+    let url: URL
+}
+
+struct SchoolCalendarImageViewerSheet: View {
+    @StateObject private var imageStore = SchoolCalendarImageStore()
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var exportedFile: ExportedCalendarImageFile?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if !imageStore.images.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(imageStore.images) { item in
+                                let active = imageStore.selectedImage?.url == item.url
+                                Button {
+                                    resetZoom()
+                                    Task { await imageStore.selectImage(item) }
+                                } label: {
+                                    Text(item.label)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(active ? .white : Color.campusInk)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(active ? Color.campusBlue : Color.campusSurface, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    }
+                    Divider()
+                }
+
+                ZStack {
+                    Color.campusCanvas.ignoresSafeArea()
+                    if (imageStore.isLoadingList || imageStore.isLoadingImage) && imageStore.currentImageData == nil {
+                        ProgressView("正在加载教务处校历原图…")
+                    } else if let data = imageStore.currentImageData, let uiImage = UIImage(data: data) {
+                        GeometryReader { geo in
+                            Image(uiImage: uiImage)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .scaleEffect(scale)
+                                .offset(offset)
+                                .gesture(
+                                    MagnificationGesture()
+                                        .onChanged { value in
+                                            let next = min(4.0, max(1.0, lastScale * value))
+                                            scale = next
+                                            if next <= 1.01 {
+                                                offset = .zero
+                                                lastOffset = .zero
+                                            }
+                                        }
+                                        .onEnded { _ in
+                                            lastScale = scale
+                                            if scale <= 1.01 {
+                                                resetZoom()
+                                            } else {
+                                                offset = clampedOffset(offset, in: geo.size, scale: scale)
+                                                lastOffset = offset
+                                            }
+                                        }
+                                )
+                                .simultaneousGesture(
+                                    DragGesture(minimumDistance: 6)
+                                        .onChanged { value in
+                                            guard scale > 1.01 else { return }
+                                            let proposed = CGSize(
+                                                width: lastOffset.width + value.translation.width,
+                                                height: lastOffset.height + value.translation.height
+                                            )
+                                            offset = clampedOffset(proposed, in: geo.size, scale: scale)
+                                        }
+                                        .onEnded { _ in
+                                            lastOffset = offset
+                                        }
+                                )
+                                .onTapGesture(count: 2) {
+                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                        if scale > 1.1 {
+                                            resetZoom()
+                                        } else {
+                                            scale = 2.5
+                                            lastScale = 2.5
+                                        }
+                                    }
+                                }
+                        }
+                        if scale > 1.05 {
+                            VStack {
+                                Spacer()
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) { resetZoom() }
+                                } label: {
+                                    Label("复位缩放", systemImage: "arrow.counterclockwise")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.black.opacity(0.65), in: Capsule())
+                                }
+                                .padding(.bottom, 16)
+                            }
+                        }
+                    } else if let err = imageStore.errorMessage {
+                        VStack(spacing: 12) {
+                            InlineMessage(text: err, icon: "exclamationmark.triangle.fill")
+                                .padding(.horizontal, 20)
+                            Button("重试") {
+                                Task { await imageStore.loadList(force: true) }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .background(Color.campusBlue, in: Capsule())
+                        }
+                    } else {
+                        EmptyState(icon: "photo", title: "暂无校历原图", detail: "请点击右上角刷新重试。")
+                            .padding(20)
+                    }
+                }
+            }
+            .navigationTitle(imageStore.selectedImage?.label ?? "教务处原图校历")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let selected = imageStore.selectedImage, imageStore.currentImageData != nil {
+                        Button {
+                            if let url = imageStore.temporaryShareURL(for: selected) {
+                                exportedFile = ExportedCalendarImageFile(url: url)
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel("分享或保存校历原图")
+                    }
+                    Button {
+                        resetZoom()
+                        Task { await imageStore.loadList(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(imageStore.isLoadingList || imageStore.isLoadingImage)
+                    .accessibilityLabel("刷新校历原图")
+                    Button("完成") { dismiss() }
+                }
+            }
+            .sheet(item: $exportedFile) { file in
+                ActivityShareSheet(activityItems: [file.url])
+            }
+            .task {
+                await imageStore.loadList(force: false)
+            }
+        }
+    }
+
+    private func resetZoom() {
+        scale = 1.0
+        lastScale = 1.0
+        offset = .zero
+        lastOffset = .zero
+    }
+
+    private func clampedOffset(_ proposed: CGSize, in size: CGSize, scale: CGFloat) -> CGSize {
+        let maxX = max(0, (size.width * (scale - 1)) / 2)
+        let maxY = max(0, (size.height * (scale - 1)) / 2)
+        return CGSize(
+            width: min(maxX, max(-maxX, proposed.width)),
+            height: min(maxY, max(-maxY, proposed.height))
+        )
     }
 }
 
