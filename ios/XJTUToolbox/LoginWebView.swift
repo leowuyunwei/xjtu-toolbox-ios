@@ -9,6 +9,11 @@ private enum LoginStep {
     case accountChoice([CasAccountChoice])
 }
 
+private enum LoginField {
+    case username
+    case password
+}
+
 /// Single, clean, long-term XJTU Unified Authentication sheet.
 /// Keeps credentials in the on-device Keychain (when toggled on) for seamless auto-relogin.
 struct CampusLoginSheet: View {
@@ -24,7 +29,10 @@ struct CampusLoginSheet: View {
 
     @State private var step: LoginStep = .credentials
     @State private var isSubmitting = false
+    @State private var isSendingSms = false
+    @State private var showPassword = false
     @State private var errorMessage: String?
+    @FocusState private var focusedField: LoginField?
 
     @State private var smsCode: String = ""
     @State private var smsCooldown: Int = 0
@@ -103,6 +111,10 @@ struct CampusLoginSheet: View {
         .campusCard()
     }
 
+    private var canSubmitCredentials: Bool {
+        !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty && !isSubmitting
+    }
+
     private var credentialsSection: some View {
         VStack(alignment: .leading, spacing: 15) {
             VStack(alignment: .leading, spacing: 6) {
@@ -113,6 +125,11 @@ struct CampusLoginSheet: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.asciiCapable)
+                    .focused($focusedField, equals: .username)
+                    .submitLabel(.next)
+                    .onSubmit {
+                        focusedField = .password
+                    }
                     .padding(13)
                     .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
             }
@@ -121,11 +138,37 @@ struct CampusLoginSheet: View {
                 Text("密码")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.campusMuted)
-                SecureField("请输入统一身份认证密码", text: $password)
+                HStack(spacing: 8) {
+                    Group {
+                        if showPassword {
+                            TextField("请输入统一身份认证密码", text: $password)
+                        } else {
+                            SecureField("请输入统一身份认证密码", text: $password)
+                        }
+                    }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .padding(13)
-                    .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
+                    .focused($focusedField, equals: .password)
+                    .submitLabel(.go)
+                    .onSubmit {
+                        if canSubmitCredentials {
+                            Task { await performLogin() }
+                        }
+                    }
+
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.campusMuted)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
+                }
+                .padding(13)
+                .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 12))
             }
 
             Toggle(isOn: $keepSignedIn) {
@@ -155,13 +198,11 @@ struct CampusLoginSheet: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 13)
                 .background(
-                    (username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || isSubmitting)
-                        ? Color.campusBlue.opacity(0.45)
-                        : Color.campusBlue,
+                    canSubmitCredentials ? Color.campusBlue : Color.campusBlue.opacity(0.45),
                     in: RoundedRectangle(cornerRadius: 14)
                 )
             }
-            .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || isSubmitting)
+            .disabled(!canSubmitCredentials)
         }
         .padding(18)
         .campusCard()
@@ -192,14 +233,19 @@ struct CampusLoginSheet: View {
                 Button {
                     Task { await sendSms(ctx: ctx) }
                 } label: {
-                    Text(smsCooldown > 0 ? "\(smsCooldown)s" : "发送验证码")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.campusBlue)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 13)
-                        .background(Color.campusBlue.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
+                    HStack(spacing: 6) {
+                        if isSendingSms {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(smsCooldown > 0 ? "\(smsCooldown)s" : (isSendingSms ? "发送中…" : "发送验证码"))
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(Color.campusBlue)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
+                    .background(Color.campusBlue.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
                 }
-                .disabled(smsCooldown > 0 || isSubmitting)
+                .disabled(isSendingSms || smsCooldown > 0 || isSubmitting)
             }
 
             if let note = smsStatusNote {
@@ -364,6 +410,8 @@ struct CampusLoginSheet: View {
     }
 
     private func performLogin() async {
+        guard !isSubmitting else { return }
+        focusedField = nil
         isSubmitting = true
         errorMessage = nil
         step = .credentials
@@ -377,31 +425,39 @@ struct CampusLoginSheet: View {
             accountType: selectedAccountType,
             silent: false
         )
+        guard !Task.isCancelled else { return }
         await handleStepResult(result)
     }
 
     private func sendSms(ctx initialCtx: CasMFAContext) async {
-        guard let client = authClient else { return }
+        guard !isSendingSms, let client = authClient else { return }
         var ctx = initialCtx
+        isSendingSms = true
         errorMessage = nil
+        defer { isSendingSms = false }
         do {
             let phone = try await client.sendSmsCode(context: &ctx)
+            guard !Task.isCancelled else { return }
             step = .mfa(ctx)
             smsStatusNote = "验证码已发送至 \(phone)"
             startCooldown()
+        } catch where CampusAPI.isCancellationError(error) {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     private func verifySms(ctx initialCtx: CasMFAContext) async {
-        guard let client = authClient else { return }
+        guard !isSubmitting, let client = authClient else { return }
         var ctx = initialCtx
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
 
         let result = await client.submitSmsCode(smsCode, context: &ctx, trustAgent: true)
+        guard !Task.isCancelled else { return }
         if case .mfa = step {
             step = .mfa(ctx)
         }
@@ -411,27 +467,30 @@ struct CampusLoginSheet: View {
     private func reloadCaptcha() async {
         guard let client = authClient else { return }
         let data = await client.fetchCaptchaImage()
+        guard !Task.isCancelled else { return }
         step = .captcha(data)
     }
 
     private func submitCaptcha() async {
-        guard let client = authClient else { return }
+        guard !isSubmitting, let client = authClient else { return }
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
 
         let result = await client.submitWithCaptcha(captchaText)
+        guard !Task.isCancelled else { return }
         await handleStepResult(result)
     }
 
     private func selectAccount(_ choice: CasAccountChoice) async {
-        guard let client = authClient else { return }
+        guard !isSubmitting, let client = authClient else { return }
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
 
         selectedAccountType = choice.name.contains("研究") ? "postgraduate" : "undergraduate"
         let result = await client.submitAccountChoice(label: choice.label, trustAgent: true)
+        guard !Task.isCancelled else { return }
         await handleStepResult(result)
     }
 
@@ -516,15 +575,33 @@ struct CampusCardPortalSheet: View {
     let onReady: ([HTTPCookie]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var cardPortalReady = false
+    @State private var isPageLoading = true
+    @State private var pageError: String?
 
     var body: some View {
         NavigationStack {
-            CampusCardPortalWebView { cookies in
-                cardPortalReady = true
-                onReady(cookies)
+            VStack(spacing: 0) {
+                if isPageLoading {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(Color.campusBlue)
+                }
+                if let err = pageError {
+                    InlineMessage(text: err, icon: "exclamationmark.triangle.fill")
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+                CampusCardPortalWebView(
+                    onReady: { cookies in
+                        cardPortalReady = true
+                        onReady(cookies)
+                    },
+                    onLoadingChanged: { isPageLoading = $0 },
+                    onError: { pageError = $0 }
+                )
             }
             .overlay(alignment: .top) {
-                if cardPortalReady {
+                if cardPortalReady && !isPageLoading && pageError == nil {
                     VStack(spacing: 5) {
                         Label("已连接校园卡服务", systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold))
@@ -551,6 +628,8 @@ struct CampusCardPortalSheet: View {
 
 private struct CampusCardPortalWebView: UIViewRepresentable {
     let onReady: ([HTTPCookie]) -> Void
+    let onLoadingChanged: (Bool) -> Void
+    let onError: (String?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -562,7 +641,20 @@ private struct CampusCardPortalWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         let url = URL(string: "https://ncard.xjtu.edu.cn/berserker-base/redirect?type=login&loginFrom=h5&synAccessSource=h5")!
-        webView.load(URLRequest(url: url))
+        let saved = SessionCookieVault.load()
+        let cookieStore = config.websiteDataStore.httpCookieStore
+        if saved.isEmpty {
+            webView.load(URLRequest(url: url))
+        } else {
+            let group = DispatchGroup()
+            for cookie in saved {
+                group.enter()
+                cookieStore.setCookie(cookie) { group.leave() }
+            }
+            group.notify(queue: .main) {
+                webView.load(URLRequest(url: url))
+            }
+        }
         return webView
     }
 
@@ -578,7 +670,17 @@ private struct CampusCardPortalWebView: UIViewRepresentable {
             self.parent = parent
         }
 
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            DispatchQueue.main.async {
+                self.parent.onLoadingChanged(true)
+                self.parent.onError(nil)
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            DispatchQueue.main.async {
+                self.parent.onLoadingChanged(false)
+            }
             guard !didNotify, let url = webView.url, url.host?.lowercased() == "ncard.xjtu.edu.cn" else { return }
             let ticket = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "ticket" })?.value
@@ -587,6 +689,22 @@ private struct CampusCardPortalWebView: UIViewRepresentable {
                 webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
                     DispatchQueue.main.async { self.parent.onReady(cookies) }
                 }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code == NSURLErrorCancelled { return }
+            DispatchQueue.main.async {
+                self.parent.onLoadingChanged(false)
+                self.parent.onError("校园卡页面加载失败：\(error.localizedDescription)")
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code == NSURLErrorCancelled { return }
+            DispatchQueue.main.async {
+                self.parent.onLoadingChanged(false)
+                self.parent.onError("校园卡页面加载失败：\(error.localizedDescription)")
             }
         }
     }

@@ -532,6 +532,7 @@ final class QmsEvaluationStore: ObservableObject {
 
     let api = QmsEvaluationAPI()
     private var generation = 0
+    private var sessionGeneration = 0
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
         didSet { api.onAttemptSilentCasRenewal = onAttemptSilentCasRenewal }
@@ -539,6 +540,7 @@ final class QmsEvaluationStore: ObservableObject {
 
     func resetForLogout() {
         generation += 1
+        sessionGeneration += 1
         api.resetForLogout()
         pending = []
         finished = []
@@ -578,18 +580,21 @@ final class QmsEvaluationStore: ObservableObject {
 
     func submitSingle(_ q: QmsQuestionnaire) async {
         guard !isSubmitting else { return }
+        let sessionGen = sessionGeneration
         isSubmitting = true
         errorMessage = nil
         statusMessage = nil
-        defer { isSubmitting = false }
+        defer { if sessionGen == sessionGeneration { isSubmitting = false } }
 
         do {
             try await api.submitBest(q, comment: comment)
+            guard sessionGen == sessionGeneration else { return }
             statusMessage = "已完成「\(q.courseName)」评教"
             await load(force: true)
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard sessionGen == sessionGeneration else { return }
             errorMessage = "「\(q.courseName)」评教失败：\(error.localizedDescription)"
         }
     }
@@ -597,30 +602,39 @@ final class QmsEvaluationStore: ObservableObject {
     func submitAllPending() async {
         guard !isSubmitting, !pending.isEmpty else { return }
         let targets = pending
+        let sessionGen = sessionGeneration
         isSubmitting = true
         errorMessage = nil
         statusMessage = nil
         batchProgress = (0, targets.count)
         defer {
-            isSubmitting = false
-            batchProgress = nil
+            if sessionGen == sessionGeneration {
+                isSubmitting = false
+                batchProgress = nil
+            }
         }
 
         var successCount = 0
         var lastError: String?
         for (idx, q) in targets.enumerated() {
+            guard sessionGen == sessionGeneration else { return }
             do {
                 try await api.submitBest(q, comment: comment)
+                guard sessionGen == sessionGeneration else { return }
                 successCount += 1
             } catch where CampusAPI.isCancellationError(error) {
                 return
             } catch {
+                guard sessionGen == sessionGeneration else { return }
                 lastError = "「\(q.courseName)」：\(error.localizedDescription)"
             }
+            guard sessionGen == sessionGeneration else { return }
             batchProgress = (idx + 1, targets.count)
         }
 
+        guard sessionGen == sessionGeneration else { return }
         await load(force: true)
+        guard sessionGen == sessionGeneration else { return }
         if let lastError, successCount < targets.count {
             errorMessage = "已提交 \(successCount)/\(targets.count) 份；部分失败：\(lastError)"
         } else {
@@ -630,18 +644,21 @@ final class QmsEvaluationStore: ObservableObject {
 
     func recall(_ q: QmsQuestionnaire) async {
         guard !isSubmitting else { return }
+        let sessionGen = sessionGeneration
         isSubmitting = true
         errorMessage = nil
         statusMessage = nil
-        defer { isSubmitting = false }
+        defer { if sessionGen == sessionGeneration { isSubmitting = false } }
 
         do {
             try await api.recall(q)
+            guard sessionGen == sessionGeneration else { return }
             statusMessage = "已将「\(q.courseName)」撤回为草稿"
             await load(force: true)
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard sessionGen == sessionGeneration else { return }
             errorMessage = "撤回失败：\(error.localizedDescription)"
         }
     }
@@ -1350,13 +1367,27 @@ struct FacultySearchView: View {
                     .pickerStyle(.segmented)
 
                     HStack(spacing: 8) {
-                        TextField(
-                            facultyStore.searchByDirection ? "输入研究方向关键词（如：人工智能）" : "输入教师姓名（如：张）",
-                            text: $facultyStore.queryText
-                        )
-                        .submitLabel(.search)
-                        .onSubmit {
-                            Task { await facultyStore.search(reset: true) }
+                        HStack(spacing: 6) {
+                            TextField(
+                                facultyStore.searchByDirection ? "输入研究方向关键词（如：人工智能）" : "输入教师姓名（如：张）",
+                                text: $facultyStore.queryText
+                            )
+                            .submitLabel(.search)
+                            .onSubmit {
+                                Task { await facultyStore.search(reset: true) }
+                            }
+                            if !facultyStore.queryText.isEmpty {
+                                Button {
+                                    facultyStore.queryText = ""
+                                    Task { await facultyStore.search(reset: true) }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.campusMuted)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("清空关键词")
+                            }
                         }
                         .padding(10)
                         .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 10))
@@ -1470,6 +1501,14 @@ struct FacultySearchView: View {
                 }
             }
             .padding(20)
+        }
+        .safeRefreshable {
+            await facultyStore.search(reset: true)
+        }
+        .onChange(of: facultyStore.searchByDirection) { _, _ in
+            if !facultyStore.queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Task { await facultyStore.search(reset: true) }
+            }
         }
         .task {
             await facultyStore.prepareInitialLoad()

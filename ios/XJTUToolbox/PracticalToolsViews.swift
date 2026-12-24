@@ -4,8 +4,37 @@ import WebKit
 
 // MARK: - 1. Exam Schedule & Countdown View (考试安排与倒计时)
 
+private enum ExamPhaseFilter: String, CaseIterable, Identifiable {
+    case all
+    case upcoming
+    case ended
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .all: "全部"
+        case .upcoming: "待考"
+        case .ended: "已结束"
+        }
+    }
+}
+
 struct ExamScheduleView: View {
     @EnvironmentObject private var store: CampusStore
+    @State private var phaseFilter: ExamPhaseFilter = .all
+    @State private var exportedIcsFile: ExportedIcsFile?
+    @State private var exportError: String?
+
+    private var displayedExams: [Exam] {
+        switch phaseFilter {
+        case .all:
+            return store.exams
+        case .upcoming:
+            return store.exams.filter { ExamCountdown.phase(of: $0) != .ended }
+        case .ended:
+            return store.exams.filter { ExamCountdown.phase(of: $0) == .ended }
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -28,6 +57,16 @@ struct ExamScheduleView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .disabled(store.isLoading)
+                    .accessibilityLabel("刷新考试安排")
+                }
+
+                if store.isAuthenticated && !store.exams.isEmpty {
+                    Picker("考试筛选", selection: $phaseFilter) {
+                        ForEach(ExamPhaseFilter.allCases) { f in
+                            Text(f.label).tag(f)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                 }
 
                 if !store.isAuthenticated {
@@ -44,8 +83,14 @@ struct ExamScheduleView: View {
                             title: "暂无已发布的考试安排",
                             detail: "本学期考试场次公布后下拉刷新即可查看。"
                         )
+                    } else if displayedExams.isEmpty {
+                        EmptyState(
+                            icon: "checkmark.circle",
+                            title: phaseFilter == .upcoming ? "没有待考科目" : "暂无已结束考试",
+                            detail: "可切换上方筛选查看其他考试记录。"
+                        )
                     } else {
-                        ForEach(store.exams) { exam in
+                        ForEach(displayedExams) { exam in
                             ExamRowCard(exam: exam)
                         }
                     }
@@ -58,6 +103,48 @@ struct ExamScheduleView: View {
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("考试安排")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if store.isAuthenticated && !store.exams.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        exportExams()
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("导出考试日历")
+                }
+            }
+        }
+        .sheet(item: $exportedIcsFile) { file in
+            ActivityShareSheet(activityItems: [file.url])
+        }
+        .alert("无法导出日历", isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
+        )) {
+            Button("好", role: .cancel) { exportError = nil }
+        } message: {
+            Text(exportError ?? "")
+        }
+    }
+
+    private func exportExams() {
+        guard store.exams.contains(where: { ExamCountdown.examDate(for: $0) != nil }) else {
+            exportError = "当前考试尚未公布具体日期，暂无法导出日历。"
+            return
+        }
+        do {
+            let url = try ScheduleICSExporter.exportURL(
+                courses: [],
+                exams: store.exams,
+                termMonday: nil,
+                termCode: store.termCode,
+                totalWeeks: store.totalWeeks
+            )
+            exportedIcsFile = ExportedIcsFile(url: url)
+        } catch {
+            exportError = error.localizedDescription
+        }
     }
 
     private var defaultExamHeader: some View {

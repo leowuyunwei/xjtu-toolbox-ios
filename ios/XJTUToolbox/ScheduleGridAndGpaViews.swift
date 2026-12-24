@@ -720,15 +720,21 @@ enum ScheduleICSExporter {
             lines.append("BEGIN:VEVENT")
             lines.append("UID:\(uid)")
             lines.append("DTSTAMP:\(dtStamp)")
+            var wroteTimedEvent = false
             if let sMin = ExamCountdown.startMinuteOfDay(for: exam) {
                 let eMin = max(sMin + 30, ExamCountdown.endMinuteOfDay(for: exam) ?? (sMin + 120))
                 if let dtStart = cal.date(bySettingHour: sMin / 60, minute: sMin % 60, second: 0, of: examDay),
                    let dtEnd = cal.date(bySettingHour: min(23 * 60 + 59, eMin) / 60, minute: min(23 * 60 + 59, eMin) % 60, second: 0, of: examDay) {
                     lines.append("DTSTART;TZID=Asia/Shanghai:\(icsDateTimeFormatter.string(from: dtStart))")
                     lines.append("DTEND;TZID=Asia/Shanghai:\(icsDateTimeFormatter.string(from: dtEnd))")
+                    wroteTimedEvent = true
                 }
-            } else {
+            }
+            if !wroteTimedEvent {
                 lines.append("DTSTART;VALUE=DATE:\(icsDateOnlyFormatter.string(from: examDay))")
+                if let nextDay = cal.date(byAdding: .day, value: 1, to: examDay) {
+                    lines.append("DTEND;VALUE=DATE:\(icsDateOnlyFormatter.string(from: nextDay))")
+                }
             }
             lines.append("SUMMARY:\(escapeICS("考试：\(exam.courseName)"))")
             let seatLoc = [exam.location, exam.seatNumber.isEmpty ? nil : "座位 \(exam.seatNumber)"].compactMap { $0 }.joined(separator: " · ")
@@ -756,6 +762,7 @@ enum ScheduleICSExporter {
             .replacingOccurrences(of: ";", with: "\\;")
             .replacingOccurrences(of: ",", with: "\\,")
             .replacingOccurrences(of: "\r\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\n")
             .replacingOccurrences(of: "\n", with: "\\n")
     }
 
@@ -837,6 +844,16 @@ struct GpaSimulatorSheet: View {
 
     private var baselineGPA: Double {
         CampusStore.calculateGPA(for: grades)
+    }
+
+    private var parsedNumericScore: Double? {
+        let trimmed = draftNumericScore.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(trimmed), (0...100).contains(value) else { return nil }
+        return value
+    }
+
+    private var canAddSimulatedCourse: Bool {
+        !useNumericScore || parsedNumericScore != nil
     }
 
     private var simulatedResult: (gpa: Double, credits: Double) {
@@ -933,12 +950,18 @@ struct GpaSimulatorSheet: View {
                                     .keyboardType(.decimalPad)
                                     .padding(10)
                                     .background(Color.campusCanvas, in: RoundedRectangle(cornerRadius: 10))
-                                let scoreVal = Double(draftNumericScore.trimmingCharacters(in: .whitespaces)) ?? 0
-                                let pts = Self.xjtuPoints(forScore: scoreVal)
-                                Text("约 \(String(format: "%.1f", pts)) 绩点")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(Color.campusBlue)
-                                    .padding(.horizontal, 10)
+                                if let scoreVal = parsedNumericScore {
+                                    let pts = Self.xjtuPoints(forScore: scoreVal)
+                                    Text("约 \(String(format: "%.1f", pts)) 绩点")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(Color.campusBlue)
+                                        .padding(.horizontal, 10)
+                                } else {
+                                    Text("请输入 0–100 分")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.campusOrange)
+                                        .padding(.horizontal, 10)
+                                }
                             }
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -969,8 +992,9 @@ struct GpaSimulatorSheet: View {
                                 .foregroundStyle(Color.white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 11)
-                                .background(Color.campusBlue, in: Capsule())
+                                .background(canAddSimulatedCourse ? Color.campusBlue : Color.campusBlue.opacity(0.45), in: Capsule())
                         }
+                        .disabled(!canAddSimulatedCourse)
                     }
                     .padding(16)
                     .campusCard()
@@ -1069,7 +1093,7 @@ struct GpaSimulatorSheet: View {
         let pts: Double
         let label: String
         if useNumericScore {
-            let s = min(100, max(0, Double(draftNumericScore.trimmingCharacters(in: .whitespaces)) ?? 85))
+            guard let s = parsedNumericScore else { return }
             pts = Self.xjtuPoints(forScore: s)
             label = String(format: "%.0f 分 (%.1f)", s, pts)
         } else {

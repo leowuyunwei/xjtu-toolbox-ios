@@ -35,16 +35,27 @@ final class CampusBusStore: ObservableObject {
     @Published var selectedDate: Date = ExamCountdown.campusCalendar.startOfDay(for: .now)
 
     private var requestGeneration = 0
+    private var loadedDateString: String?
+
+    func syncTodayIfStale() {
+        let today = ExamCountdown.campusCalendar.startOfDay(for: .now)
+        if selectedDate < today {
+            selectedDate = today
+        }
+    }
 
     func load(force: Bool = false) async {
-        if !force && !runs.isEmpty { return }
+        let dateStr = CampusStore.campusDateString(from: selectedDate)
+        if !force && !runs.isEmpty && loadedDateString == dateStr { return }
         requestGeneration += 1
         let gen = requestGeneration
         isLoading = true
         errorMessage = nil
+        if loadedDateString != dateStr {
+            runs = []
+        }
         defer { if gen == requestGeneration { isLoading = false } }
 
-        let dateStr = CampusStore.campusDateString(from: selectedDate)
         var comps = URLComponents(string: "https://xjbus.xjtu.edu.cn/api/school/bus/line/bus4driver")!
         comps.queryItems = [
             URLQueryItem(name: "date", value: dateStr),
@@ -107,6 +118,7 @@ final class CampusBusStore: ObservableObject {
                     stops: stops
                 )
             }.sorted { $0.time < $1.time }
+            loadedDateString = dateStr
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
@@ -223,6 +235,7 @@ struct CampusBusView: View {
             await busStore.load(force: true)
         }
         .task {
+            busStore.syncTodayIfStale()
             await busStore.load(force: false)
         }
         .background(Color.campusCanvas.ignoresSafeArea())
@@ -296,7 +309,9 @@ struct CampusBusView: View {
         let expanded = expandedRunIds.contains(run.id)
         return VStack(alignment: .leading, spacing: 10) {
             Button {
-                if expanded { expandedRunIds.remove(run.id) } else { expandedRunIds.insert(run.id) }
+                withAnimation(.snappy(duration: 0.2)) {
+                    if expanded { expandedRunIds.remove(run.id) } else { expandedRunIds.insert(run.id) }
+                }
             } label: {
                 HStack(spacing: 12) {
                     VStack(spacing: 3) {
@@ -394,7 +409,8 @@ struct YellowPageDepartment: Identifiable, Codable, Equatable {
     let sort: Int
 
     var phoneItems: [String] {
-        phone.split(separator: "/")
+        let separators = CharacterSet(charactersIn: "/、,，;；")
+        return phone.components(separatedBy: separators)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }
@@ -522,6 +538,7 @@ struct CampusYellowPageView: View {
     @State private var searchText = ""
     @State private var selectedCategoryId: Int? = nil
     @State private var copiedPhone: String?
+    @State private var copyDismissTask: Task<Void, Never>?
 
     private var filteredDepartments: [YellowPageDepartment] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -590,6 +607,13 @@ struct CampusYellowPageView: View {
                                     Button {
                                         UIPasteboard.general.string = phone
                                         copiedPhone = phone
+                                        copyDismissTask?.cancel()
+                                        copyDismissTask = Task {
+                                            try? await Task.sleep(nanoseconds: 2_500_000_000)
+                                            if !Task.isCancelled {
+                                                copiedPhone = nil
+                                            }
+                                        }
                                     } label: {
                                         Image(systemName: "doc.on.doc")
                                             .font(.caption)
@@ -598,6 +622,7 @@ struct CampusYellowPageView: View {
                                             .background(Color.campusCanvas, in: Circle())
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel("复制电话 \(phone)")
 
                                     if let telURL = dialableURL(from: phone) {
                                         Button {
@@ -629,6 +654,10 @@ struct CampusYellowPageView: View {
         .task {
             await store.load(force: false)
         }
+        .onDisappear {
+            copyDismissTask?.cancel()
+            copyDismissTask = nil
+        }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("校园黄页")
         .navigationBarTitleDisplayMode(.inline)
@@ -650,9 +679,25 @@ struct CampusYellowPageView: View {
     }
 
     private func dialableURL(from raw: String) -> URL? {
-        let digits = raw.filter { $0.isNumber || $0 == "+" || $0 == "-" }
-        guard digits.count >= 4 else { return nil }
-        return URL(string: "tel://\(digits)")
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extRegex = try? NSRegularExpression(pattern: "(?:转|分机|ext\\.?)", options: [.caseInsensitive])
+        let fullRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let mainPart: String
+        let extPart: String
+        if let match = extRegex?.firstMatch(in: trimmed, range: fullRange),
+           let range = Range(match.range, in: trimmed) {
+            mainPart = String(trimmed[..<range.lowerBound])
+            extPart = String(trimmed[range.upperBound...])
+        } else {
+            mainPart = trimmed
+            extPart = ""
+        }
+        let cleanedMain = mainPart.filter { $0.isNumber || $0 == "+" || $0 == "-" }
+        let mainDigits = cleanedMain.filter(\.isNumber)
+        guard mainDigits.count >= 4 else { return nil }
+        let extDigits = extPart.filter(\.isNumber)
+        let dialString = extDigits.isEmpty ? cleanedMain : "\(cleanedMain),\(extDigits)"
+        return URL(string: "tel://\(dialString)")
     }
 }
 
