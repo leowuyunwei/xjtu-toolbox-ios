@@ -589,6 +589,8 @@ final class CampusCardStore: ObservableObject {
     @Published private(set) var totalCount: Int = 0
     @Published private(set) var isLoading = false
     @Published private(set) var isLoadingMore = false
+    @Published private(set) var isLoadingAllPages = false
+    @Published private(set) var loadedAllPagesProgress: Int = 0
     @Published var errorMessage: String?
     @Published var selectedRange: CampusCardRange = .days30
 
@@ -634,6 +636,8 @@ final class CampusCardStore: ObservableObject {
         currentPage = 1
         isLoading = false
         isLoadingMore = false
+        isLoadingAllPages = false
+        loadedAllPagesProgress = 0
         errorMessage = nil
         UserDefaults.standard.removeObject(forKey: Self.infoCacheKey)
         UserDefaults.standard.removeObject(forKey: Self.txCacheKey)
@@ -646,6 +650,8 @@ final class CampusCardStore: ObservableObject {
         let targetRange = selectedRange
         isLoading = true
         isLoadingMore = false
+        isLoadingAllPages = false
+        loadedAllPagesProgress = 0
         errorMessage = nil
         defer {
             if gen == refreshGeneration {
@@ -705,6 +711,55 @@ final class CampusCardStore: ObservableObject {
         } catch {
             guard gen == refreshGeneration else { return }
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadAllPagesForCurrentRange(maxPages: Int = 20) async {
+        guard !isLoading, !isLoadingMore, !isLoadingAllPages, canLoadMore else { return }
+        let gen = refreshGeneration
+        let targetRange = selectedRange
+        isLoadingAllPages = true
+        loadedAllPagesProgress = transactions.count
+        errorMessage = nil
+        defer {
+            if gen == refreshGeneration {
+                isLoadingAllPages = false
+            }
+        }
+
+        let (start, end) = dateBounds(for: targetRange)
+        var existingIds = Set(transactions.map(\.id))
+        var pagesLoaded = 0
+
+        while pagesLoaded < maxPages && canLoadMore {
+            let nextPage = currentPage + 1
+            do {
+                let res = try await api.fetchTransactions(startDate: start, endDate: end, page: nextPage, pageSize: pageSize)
+                guard gen == refreshGeneration, !Task.isCancelled else { return }
+                currentPage = nextPage
+                totalCount = res.total
+                pagesLoaded += 1
+                if res.items.isEmpty { break }
+                var addedCount = 0
+                for item in res.items where !existingIds.contains(item.id) {
+                    existingIds.insert(item.id)
+                    transactions.append(item)
+                    addedCount += 1
+                }
+                loadedAllPagesProgress = transactions.count
+                if addedCount == 0 && res.items.count < pageSize { break }
+            } catch where CampusAPI.isCancellationError(error) {
+                return
+            } catch {
+                guard gen == refreshGeneration else { return }
+                errorMessage = error.localizedDescription
+                break
+            }
+        }
+
+        guard gen == refreshGeneration else { return }
+        if let td = try? JSONEncoder().encode(transactions) {
+            UserDefaults.standard.set(td, forKey: Self.txCacheKey)
         }
     }
 

@@ -473,6 +473,27 @@ private struct CampusCardContentView: View {
     @ObservedObject var store: CampusStore
     @ObservedObject var card: CampusCardStore
     @State private var showBarcodeSheet = false
+    @State private var selectedCategory: CampusCardCategory? = nil
+    @State private var searchQuery: String = ""
+
+    private var filteredTransactions: [CampusCardTransaction] {
+        let kw = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return card.transactions.filter { tx in
+            if let selectedCategory, tx.category != selectedCategory {
+                return false
+            }
+            if kw.isEmpty { return true }
+            return tx.merchant.lowercased().contains(kw)
+                || tx.type.lowercased().contains(kw)
+                || tx.description.lowercased().contains(kw)
+                || tx.category.rawValue.lowercased().contains(kw)
+        }
+    }
+
+    private var cardRunwayText: String? {
+        let rate = CampusCardAnalyzer.dailySpendRate(transactions: card.transactions)
+        return CampusCardAnalyzer.runwayInfo(balance: card.cardInfo?.balance, rate: rate)?.text
+    }
 
     var body: some View {
         ScrollView {
@@ -504,6 +525,32 @@ private struct CampusCardContentView: View {
                             color: Color.campusGreen
                         )
                     }
+
+                    NavigationLink(destination: CampusCardAnalyticsView(card: card)) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "chart.pie.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(Color.campusOrange, in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("消费洞察与「干饭人账单」")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Color.campusInk)
+                                Text("类别占比 · 饮食画像 · 24 小时分布 · 海报分享")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.campusMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                        .padding(15)
+                        .campusCard()
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Picker("查询时间范围", selection: $card.selectedRange) {
@@ -535,14 +582,55 @@ private struct CampusCardContentView: View {
                     }
                 }
 
+                if !card.transactions.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            categoryFilterChip(title: "全部 (\(card.transactions.count))", active: selectedCategory == nil) {
+                                selectedCategory = nil
+                            }
+                            ForEach(CampusCardCategory.allCases, id: \.self) { cat in
+                                let cnt = card.transactions.filter { $0.category == cat }.count
+                                if cnt > 0 {
+                                    categoryFilterChip(title: "\(cat.rawValue) (\(cnt))", active: selectedCategory == cat) {
+                                        selectedCategory = (selectedCategory == cat) ? nil : cat
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(Color.campusMuted)
+                        TextField("筛选商户、类别或交易类型…", text: $searchQuery)
+                            .textFieldStyle(.plain)
+                            .font(.subheadline)
+                        if !searchQuery.isEmpty {
+                            Button {
+                                searchQuery = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(Color.campusMuted)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清空筛选")
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .campusCard()
+                }
+
                 if card.isLoading && card.transactions.isEmpty {
                     ProgressView("正在同步校园卡流水…")
                         .frame(maxWidth: .infinity)
                         .padding(24)
                 } else if card.transactions.isEmpty {
                     EmptyState(icon: "creditcard", title: "暂无交易记录", detail: "切换时间范围或下拉刷新查看近期账单。")
+                } else if filteredTransactions.isEmpty {
+                    EmptyState(icon: "magnifyingglass", title: "无匹配流水", detail: "可尝试清除搜索关键词或切换「全部」分类。")
                 } else {
-                    ForEach(card.transactions) { tx in
+                    ForEach(filteredTransactions) { tx in
                         HStack(spacing: 12) {
                             Image(systemName: tx.category.icon)
                                 .font(.system(size: 16, weight: .semibold))
@@ -658,6 +746,15 @@ private struct CampusCardContentView: View {
                     .foregroundStyle(Color.white.opacity(0.86))
             }
 
+            if let runway = cardRunwayText {
+                Label(runway, systemImage: "hourglass")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.20), in: Capsule())
+            }
+
             HStack(spacing: 10) {
                 Button {
                     showBarcodeSheet = true
@@ -694,5 +791,17 @@ private struct CampusCardContentView: View {
             ),
             in: RoundedRectangle(cornerRadius: 24)
         )
+    }
+
+    private func categoryFilterChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(active ? Color.white : Color.campusInk)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(active ? Color.campusOrange : Color.campusSurface, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
