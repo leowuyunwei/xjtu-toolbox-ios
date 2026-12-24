@@ -182,6 +182,7 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     private var didLoadSeatAfterWebVPN = false
     private var didBridgeWebVPNCas = false
     private var didRetryEntry = false
+    private var navigationGeneration = 0
     private var directProbeTimeoutTask: Task<Void, Never>?
     private var overallTimeoutTask: Task<Void, Never>?
 
@@ -217,6 +218,7 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     }
 
     private func resetNavigationState() {
+        navigationGeneration += 1
         hasLoadedLibraryPage = false
         directProbeTimeoutTask?.cancel()
         directProbeTimeoutTask = nil
@@ -300,6 +302,7 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     }
 
     private func startEntryNavigation() {
+        navigationGeneration += 1
         isNavigating = true
         hasLoadedLibraryPage = false
         didRedirectWebVPNLogin = false
@@ -342,6 +345,8 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     }
 
     private func switchToWebVPNFallbackAndLoad() {
+        navigationGeneration += 1
+        let navGen = navigationGeneration
         directProbeTimeoutTask?.cancel()
         directProbeTimeoutTask = nil
         autoFallbackToWebVPN = true
@@ -358,7 +363,7 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
                 allowWebKit: true
             )
             await self.restoreVaultCookiesToWebKit()
-            guard self.isNavigating, self.activeTransport == .webvpn else { return }
+            guard self.isNavigating, self.activeTransport == .webvpn, self.navigationGeneration == navGen else { return }
             let request = URLRequest(url: self.entryURL(for: .webvpn), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18.0)
             self.webView.load(request)
         }
@@ -387,6 +392,7 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard isNavigating else { return }
+        let navGen = navigationGeneration
         directProbeTimeoutTask?.cancel()
         directProbeTimeoutTask = nil
 
@@ -430,7 +436,7 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
                 let hasLoginForm = (try? await webView.evaluateJavaScript(
                     "Boolean(document.getElementById('loginForm') || document.getElementById('fm1') || document.querySelector('input[name=\"execution\"]') || document.querySelector('input[name=\"secState\"]'))"
                 ) as? Bool) ?? true
-                guard self.isNavigating else { return }
+                guard self.isNavigating, self.navigationGeneration == navGen else { return }
                 if hasLoginForm {
                     self.finishNavigation(.failure(CampusAPIError.loginRequired))
                 }
@@ -457,7 +463,7 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
                 let snippet = (try? await webView.evaluateJavaScript(
                     "document.title + ' ' + (document.body ? document.body.innerText.slice(0, 200) : '') + ((document.getElementById('loginForm') || document.getElementById('fm1') || document.querySelector('input[name=\"execution\"]')) ? ' __CAS_FORM__' : '')"
                 ) as? String) ?? ""
-                guard self.isNavigating else { return }
+                guard self.isNavigating, self.navigationGeneration == navGen else { return }
                 if snippet.contains("__CAS_FORM__") || snippet.contains("统一身份认证") {
                     self.finishNavigation(.failure(CampusAPIError.loginRequired))
                     return

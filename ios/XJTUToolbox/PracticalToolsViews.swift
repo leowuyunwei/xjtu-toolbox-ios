@@ -340,6 +340,7 @@ struct EmptyClassroomView: View {
             await reloadRooms(for: roomStore.mode, force: true)
         }
         .task {
+            roomStore.syncDateIfStale()
             if roomStore.cdnRooms.isEmpty && roomStore.mode == .cdn {
                 await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: false)
             }

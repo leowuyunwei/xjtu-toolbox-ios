@@ -259,7 +259,11 @@ final class CampusCardAPI {
             "synAccessSource": "h5"
         ]).data(using: .utf8)
 
-        let (data, _) = try await session.data(for: req)
+        let (data, response) = try await session.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        guard (200..<300).contains(status) else {
+            throw CampusAPIError.service("校园卡认证服务暂不可用（HTTP \(status)）。")
+        }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let token = root["access_token"] as? String, !token.isEmpty else {
             throw CampusAPIError.authenticationFailure("校园卡令牌获取失败，请重新登录。")
@@ -423,19 +427,40 @@ final class CampusCardAPI {
         allowReauth: Bool = true
     ) async throws -> Data {
         try await ensureAuthenticated()
-        let data = try await sendRawAuthorized(url: url, method: method, jsonBody: jsonBody, referer: referer)
+        let data: Data
+        do {
+            data = try await sendRawAuthorized(url: url, method: method, jsonBody: jsonBody, referer: referer)
+        } catch CampusAPIError.authenticationFailure {
+            guard allowReauth else { throw CampusAPIError.loginRequired }
+            accessToken = nil
+            try await ensureAuthenticated(force: true)
+            do {
+                let retryData = try await sendRawAuthorized(url: url, method: method, jsonBody: jsonBody, referer: referer)
+                let retryText = String(data: retryData, encoding: .utf8) ?? ""
+                if isAuthFailureResponse(data: retryData, text: retryText) {
+                    throw CampusAPIError.loginRequired
+                }
+                return retryData
+            } catch CampusAPIError.authenticationFailure {
+                throw CampusAPIError.loginRequired
+            }
+        }
 
         let text = String(data: data, encoding: .utf8) ?? ""
         if isAuthFailureResponse(data: data, text: text) {
             guard allowReauth else { throw CampusAPIError.loginRequired }
             accessToken = nil
             try await ensureAuthenticated(force: true)
-            let retryData = try await sendRawAuthorized(url: url, method: method, jsonBody: jsonBody, referer: referer)
-            let retryText = String(data: retryData, encoding: .utf8) ?? ""
-            if isAuthFailureResponse(data: retryData, text: retryText) {
+            do {
+                let retryData = try await sendRawAuthorized(url: url, method: method, jsonBody: jsonBody, referer: referer)
+                let retryText = String(data: retryData, encoding: .utf8) ?? ""
+                if isAuthFailureResponse(data: retryData, text: retryText) {
+                    throw CampusAPIError.loginRequired
+                }
+                return retryData
+            } catch CampusAPIError.authenticationFailure {
                 throw CampusAPIError.loginRequired
             }
-            return retryData
         }
         return data
     }
@@ -458,13 +483,22 @@ final class CampusCardAPI {
         if status == 401 {
             throw CampusAPIError.authenticationFailure("校园卡认证已过期。")
         }
+        guard (200..<300).contains(status) else {
+            throw CampusAPIError.service("校园卡服务暂不可用（HTTP \(status)）。")
+        }
         return data
     }
 
     private func isAuthFailureResponse(data: Data, text: String) -> Bool {
-        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           strScalar(obj["code"]) == "401" {
-            return true
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if strScalar(obj["code"]) == "401" {
+                return true
+            }
+            if (obj["success"] as? Bool) == true {
+                return false
+            }
+            let msg = strScalar(obj["msg"]) ?? strScalar(obj["message"]) ?? ""
+            return msg.contains("其他设备") || msg.contains("未登录")
         }
         return text.contains("其他设备") || text.contains("未登录")
     }
@@ -698,6 +732,7 @@ struct PaymentBarcodeSheet: View {
     @State private var showDigits = false
     @State private var previousBrightness: CGFloat?
     @State private var refreshLoopTask: Task<Void, Never>?
+    @State private var loadGeneration = 0
 
     private static let sharedCIContext = CIContext()
 
@@ -866,25 +901,36 @@ struct PaymentBarcodeSheet: View {
     }
 
     private func loadCode(refreshVouchers: Bool) async {
+        loadGeneration += 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if gen == loadGeneration { isLoading = false } }
         do {
             let code = try await card.api.fetchPaymentBarcode()
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             barcodeText = code
             barcodeImage = Self.renderCode128(text: code)
             lastRefreshedAt = Date()
             if refreshVouchers {
-                vouchers = (try? await card.api.fetchVouchers()) ?? vouchers
+                let fetched = try? await card.api.fetchVouchers()
+                guard gen == loadGeneration, !Task.isCancelled else { return }
+                if let fetched { vouchers = fetched }
             }
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     private func toggleVoucher(_ voucher: CampusPaymentVoucher) async {
+        loadGeneration += 1
+        let gen = loadGeneration
+        isLoading = true
+        errorMessage = nil
+        defer { if gen == loadGeneration { isLoading = false } }
         var selected = Set(vouchers.filter(\.isSelected).map(\.showCardId))
         if selected.contains(voucher.showCardId) {
             selected.remove(voucher.showCardId)
@@ -893,14 +939,20 @@ struct PaymentBarcodeSheet: View {
         }
         do {
             try await card.api.updateVoucherStatus(selectedIds: Array(selected))
-            vouchers = (try? await card.api.fetchVouchers()) ?? vouchers
+            guard gen == loadGeneration, !Task.isCancelled else { return }
+            if let fetched = try? await card.api.fetchVouchers() {
+                guard gen == loadGeneration, !Task.isCancelled else { return }
+                vouchers = fetched
+            }
             let code = try await card.api.fetchPaymentBarcode()
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             barcodeText = code
             barcodeImage = Self.renderCode128(text: code)
             lastRefreshedAt = Date()
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
+            guard gen == loadGeneration, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }

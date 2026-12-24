@@ -254,6 +254,13 @@ final class EmptyRoomStore: ObservableObject {
         return cdnRooms
     }
 
+    func syncDateIfStale() {
+        let today = XjtuBellTime.campusTodayString()
+        if selectedDate < today {
+            selectedDate = today
+        }
+    }
+
     func resetForLogout() {
         cdnLoadGeneration += 1
         directLoadGeneration += 1
@@ -426,11 +433,11 @@ final class EmptyRoomStore: ObservableObject {
             directCampuses = codes.campuses.map { EmptyRoomCodeOption(name: $0.name, code: $0.code) }
             directBuildings = codes.buildings.map { EmptyRoomCodeOption(name: $0.name, code: $0.code) }
 
-            if selectedDirectCampusCode.isEmpty {
+            if selectedDirectCampusCode.isEmpty || !codes.campuses.contains(where: { $0.code == selectedDirectCampusCode }) {
                 let matched = codes.campuses.first { $0.name.contains(selectedCampus.replacingOccurrences(of: "校区", with: "")) }
                 selectedDirectCampusCode = matched?.code ?? codes.campuses.first?.code ?? ""
             }
-            if selectedDirectBuildingCode.isEmpty {
+            if selectedDirectBuildingCode.isEmpty || !codes.buildings.contains(where: { $0.code == selectedDirectBuildingCode }) {
                 let matchedB = codes.buildings.first { $0.name == selectedBuilding || $0.name.contains(selectedBuilding) }
                 selectedDirectBuildingCode = matchedB?.code ?? codes.buildings.first?.code ?? ""
             }
@@ -1076,6 +1083,7 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
     private var isNavigating = false
     private var hasLoadedLmsPage = false
     private var didFallbackToCasEntry = false
+    private var navigationGeneration = 0
     private var navigationTimeoutTask: Task<Void, Never>?
     private var cachedUserId: Int?
 
@@ -1094,6 +1102,7 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
     }
 
     func resetForLogout() {
+        navigationGeneration += 1
         cachedUserId = nil
         hasLoadedLmsPage = false
         didFallbackToCasEntry = false
@@ -1120,11 +1129,13 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
     }
 
     private func startNavigationLoad(url: URL) {
+        navigationGeneration += 1
+        let navGen = navigationGeneration
         navigationTimeoutTask?.cancel()
         webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
         navigationTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 22_000_000_000)
-            guard let self, !Task.isCancelled, self.isNavigating else { return }
+            guard let self, !Task.isCancelled, self.isNavigating, self.navigationGeneration == navGen else { return }
             self.webView.stopLoading()
             self.finishNavigation(.failure(CampusAPIError.service("连接思源学堂超时，请稍后重试。")))
         }
@@ -1132,13 +1143,14 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard isNavigating, let url = webView.url else { return }
+        let navGen = navigationGeneration
 
         if url.host == "login.xjtu.edu.cn" || url.path.contains("/cas/login") {
             Task { @MainActor in
                 let hasLoginForm = (try? await webView.evaluateJavaScript(
                     "Boolean(document.getElementById('loginForm') || document.getElementById('fm1') || document.querySelector('input[name=\"execution\"]') || document.querySelector('input[name=\"secState\"]'))"
                 ) as? Bool) ?? true
-                guard self.isNavigating else { return }
+                guard self.isNavigating, self.navigationGeneration == navGen else { return }
                 if hasLoginForm {
                     self.hasLoadedLmsPage = false
                     self.finishNavigation(.failure(CampusAPIError.loginRequired))
@@ -1183,7 +1195,7 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
                     in: nil,
                     contentWorld: .page
                 ) as? NSNumber)?.intValue ?? 0
-                guard self.isNavigating else { return }
+                guard self.isNavigating, self.navigationGeneration == navGen else { return }
                 if (200..<300).contains(apiStatus) {
                     self.hasLoadedLmsPage = true
                     self.finishNavigation(.success(()))
@@ -1620,7 +1632,11 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
         var embedReq = URLRequest(url: embedURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         embedReq.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
         embedReq.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
-        let (embedData, _) = try await URLSession.shared.data(for: embedReq)
+        let (embedData, embedResp) = try await URLSession.shared.data(for: embedReq)
+        let embedStatus = (embedResp as? HTTPURLResponse)?.statusCode ?? 200
+        guard (200..<300).contains(embedStatus) else {
+            throw CampusAPIError.service("课堂回放鉴权服务返回 HTTP \(embedStatus)。")
+        }
         guard let embedRoot = try JSONSerialization.jsonObject(with: embedData) as? [String: Any],
               let rmsToken = strVal(embedRoot["data"])?.nonEmptyTrimmed else {
             throw CampusAPIError.service("换取课堂视频令牌失败。")
@@ -1633,7 +1649,11 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
         capReq.setValue("Bearer \(rmsToken)", forHTTPHeaderField: "Authorization")
         capReq.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         capReq.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
-        let (capData, _) = try await URLSession.shared.data(for: capReq)
+        let (capData, capResp) = try await URLSession.shared.data(for: capReq)
+        let capStatus = (capResp as? HTTPURLResponse)?.statusCode ?? 200
+        guard (200..<300).contains(capStatus) else {
+            throw CampusAPIError.service("获取课堂回放列表失败（HTTP \(capStatus)）。")
+        }
         guard let capRoot = try JSONSerialization.jsonObject(with: capData) as? [String: Any] else {
             return []
         }

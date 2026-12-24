@@ -1299,7 +1299,8 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
             req.httpMethod = "GET"
             req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
             if let result = try? await self.executeNativeRequest(req) {
-                if result.finalURL.host?.lowercased() == self.jwxtBase.host,
+                if (200..<300).contains(result.statusCode),
+                   result.finalURL.host?.lowercased() == self.jwxtBase.host,
                    !CasLoginPages.isAuthFailureResponse(result.body) {
                     self.resetSubAppCaches()
                     await self.syncCookiesFromHTTPStorageToSystem(allowWebKit: allowWebKit)
@@ -1311,6 +1312,7 @@ final class CampusAPI: NSObject, WKNavigationDelegate {
                    !CasLoginPages.isAuthFailureResponse(result.body),
                    CasLoginPages.extractHiddenInput(result.body, name: "execution").isEmpty {
                     if let second = try? await self.executeNativeRequest(req),
+                       (200..<300).contains(second.statusCode),
                        second.finalURL.host?.lowercased() == self.jwxtBase.host,
                        !CasLoginPages.isAuthFailureResponse(second.body) {
                         self.resetSubAppCaches()
