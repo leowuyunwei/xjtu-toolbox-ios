@@ -104,13 +104,13 @@ enum CampusCardAnalyzer {
     ]
 
     private static let foodPersonaMap: [String: (emoji: String, title: String)] = [
-        ("面食", ("🍜", "面食派")),
-        ("米饭", ("🍚", "米饭党")),
-        ("自选", ("🥗", "自选党")),
-        ("汤粥", ("🥣", "汤粥党")),
-        ("饺包", ("🥟", "饺子包子党")),
-        ("小吃", ("🍢", "小吃党")),
-        ("饮品", ("🧋", "奶茶续命"))
+        "面食": ("🍜", "面食派"),
+        "米饭": ("🍚", "米饭党"),
+        "自选": ("🥗", "自选党"),
+        "汤粥": ("🥣", "汤粥党"),
+        "饺包": ("🥟", "饺子包子党"),
+        "小吃": ("🍢", "小吃党"),
+        "饮品": ("🧋", "奶茶续命")
     ]
 
     static func displayMerchant(for tx: CampusCardTransaction) -> String {
