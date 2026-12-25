@@ -709,6 +709,7 @@ final class CampusStore: ObservableObject {
     let profile = CampusProfileStore()
     let holidays = CampusHolidayStore()
     let reminders = CampusReminderStore()
+    let liveActivity = CampusLiveActivityStore()
 
     var gpa: Double {
         Self.calculateGPA(for: grades)
@@ -929,9 +930,11 @@ final class CampusStore: ObservableObject {
         case .active:
             startKeepAliveLoop()
             refreshSavedAccountSummary()
+            liveActivity.refreshState()
             if let start = termStartDate, !start.isEmpty {
                 currentWeek = teachingWeek(for: .now) ?? 0
             }
+            syncAgendaLiveActivityIfEnabled()
             Task {
                 await self.refreshWeather(force: false)
             }
@@ -1075,6 +1078,7 @@ final class CampusStore: ObservableObject {
         isCardPortalConnected = false
         refreshSavedAccountSummary()
         Task { await self.reminders.clearAllReminders() }
+        Task { await self.liveActivity.endAllActivities() }
     }
 
     func completeLibraryLogin(cookies: [HTTPCookie]) async {
@@ -1281,6 +1285,7 @@ final class CampusStore: ObservableObject {
         lastUpdated = Date()
         saveCachedSnapshot()
         resyncRemindersIfEnabled()
+        syncAgendaLiveActivityIfEnabled()
 
         if !failures.isEmpty {
             statusMessage = failures.joined(separator: "；")
@@ -1385,6 +1390,17 @@ final class CampusStore: ObservableObject {
             lmsTodos: lms.todos,
             customEvents: customEvents
         )
+    }
+
+    func syncAgendaLiveActivityIfEnabled(now: Date = .now) {
+        guard liveActivity.autoSyncAgenda else { return }
+        let remaining = remainingAgendaItemsToday(now: now).filter { !$0.isAllDay }
+        guard let next = remaining.first else {
+            Task { await self.liveActivity.endAgendaActivities() }
+            return
+        }
+        let after = remaining.count > 1 ? remaining[1] : nil
+        Task { await self.liveActivity.startOrUpdateAgenda(item: next, nextItem: after, now: now) }
     }
 
     private static let campusDayFormatter: DateFormatter = {

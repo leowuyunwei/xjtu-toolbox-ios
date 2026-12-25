@@ -942,10 +942,12 @@ struct RestPresetOption: Identifiable {
 }
 
 struct MindfulFocusView: View {
+    @EnvironmentObject private var store: CampusStore
     @StateObject private var audio = AmbientSoundController()
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedMinutes: Int = 5
     @State private var remainingSeconds: Int = 5 * 60
+    @State private var sessionStartDate: Date?
     @State private var targetEndDate: Date?
     @State private var timerActive = false
     @State private var timerTask: Task<Void, Never>?
@@ -976,9 +978,26 @@ struct MindfulFocusView: View {
                 syncRemainingWithTargetEndDate()
             }
         }
+        .onChange(of: audio.soundKind) { _, newKind in
+            guard timerActive, let start = sessionStartDate, let end = targetEndDate else { return }
+            let presetLabel = presets.first(where: { $0.minutes == selectedMinutes })?.label ?? "柔和专注"
+            Task {
+                await store.liveActivity.startOrUpdateFocus(
+                    sessionTitle: presetLabel,
+                    totalSeconds: selectedMinutes * 60,
+                    startDate: start,
+                    endDate: end,
+                    isPaused: false,
+                    remainingSecondsWhenPaused: remainingSeconds,
+                    soundLabel: newKind.label,
+                    soundIcon: newKind.icon
+                )
+            }
+        }
         .onDisappear {
             stopTimer()
             audio.stop()
+            Task { await store.liveActivity.endFocusActivities() }
         }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("白噪音与小憩")
@@ -1007,7 +1026,7 @@ struct MindfulFocusView: View {
             HStack(spacing: 12) {
                 Button {
                     if timerActive || audio.isPlaying {
-                        stopSession()
+                        stopSession(paused: true)
                     } else {
                         startSession()
                     }
@@ -1021,7 +1040,7 @@ struct MindfulFocusView: View {
                 }
 
                 Button {
-                    stopSession()
+                    stopSession(paused: false)
                     remainingSeconds = selectedMinutes * 60
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
@@ -1031,6 +1050,12 @@ struct MindfulFocusView: View {
                         .background(Color.white.opacity(0.20), in: Circle())
                 }
                 .accessibilityLabel("重置计时")
+            }
+
+            if store.liveActivity.autoSyncFocus && timerActive {
+                Label("灵动岛同步倒计时中", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.88))
             }
         }
         .frame(maxWidth: .infinity)
@@ -1127,8 +1152,27 @@ struct MindfulFocusView: View {
         if remainingSeconds <= 0 {
             remainingSeconds = selectedMinutes * 60
         }
-        let endDate = Date().addingTimeInterval(TimeInterval(remainingSeconds))
+        let now = Date()
+        let endDate = now.addingTimeInterval(TimeInterval(remainingSeconds))
+        sessionStartDate = now
         targetEndDate = endDate
+        let presetLabel = presets.first(where: { $0.minutes == selectedMinutes })?.label ?? "柔和专注"
+        let soundLabel = audio.soundKind.label
+        let soundIcon = audio.soundKind.icon
+        let total = selectedMinutes * 60
+        let remain = remainingSeconds
+        Task {
+            await store.liveActivity.startOrUpdateFocus(
+                sessionTitle: presetLabel,
+                totalSeconds: total,
+                startDate: now,
+                endDate: endDate,
+                isPaused: false,
+                remainingSecondsWhenPaused: remain,
+                soundLabel: soundLabel,
+                soundIcon: soundIcon
+            )
+        }
         timerTask = Task { @MainActor in
             while !Task.isCancelled && timerActive {
                 try? await Task.sleep(nanoseconds: 500_000_000)
@@ -1136,7 +1180,7 @@ struct MindfulFocusView: View {
                 let left = max(0, Int(ceil(endDate.timeIntervalSinceNow)))
                 remainingSeconds = left
                 if left <= 0 {
-                    stopSession()
+                    stopSession(paused: false)
                     let gen = UINotificationFeedbackGenerator()
                     gen.notificationOccurred(.success)
                     break
@@ -1150,17 +1194,41 @@ struct MindfulFocusView: View {
         let left = max(0, Int(ceil(targetEndDate.timeIntervalSinceNow)))
         remainingSeconds = left
         if left <= 0 {
-            stopSession()
+            stopSession(paused: false)
         }
     }
 
-    private func stopSession() {
+    private func stopSession(paused: Bool = false) {
+        let prevStart = sessionStartDate ?? Date()
+        let prevEnd = targetEndDate ?? Date().addingTimeInterval(TimeInterval(max(1, remainingSeconds)))
+        let remain = remainingSeconds
+        let total = selectedMinutes * 60
+        let presetLabel = presets.first(where: { $0.minutes == selectedMinutes })?.label ?? "柔和专注"
+        let soundLabel = audio.soundKind.label
+        let soundIcon = audio.soundKind.icon
         stopTimer()
         audio.stop(animated: true)
+        if paused && remain > 0 {
+            Task {
+                await store.liveActivity.startOrUpdateFocus(
+                    sessionTitle: presetLabel,
+                    totalSeconds: total,
+                    startDate: prevStart,
+                    endDate: prevEnd,
+                    isPaused: true,
+                    remainingSecondsWhenPaused: remain,
+                    soundLabel: soundLabel,
+                    soundIcon: soundIcon
+                )
+            }
+        } else {
+            Task { await store.liveActivity.endFocusActivities() }
+        }
     }
 
     private func stopTimer() {
         timerActive = false
+        sessionStartDate = nil
         targetEndDate = nil
         timerTask?.cancel()
         timerTask = nil

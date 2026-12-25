@@ -1,10 +1,19 @@
 import SwiftUI
 
+private enum CampusDeepLinkDestination: String, Identifiable {
+    case agenda
+    case focus
+    case library
+
+    var id: String { rawValue }
+}
+
 struct RootTabView: View {
     @EnvironmentObject private var store: CampusStore
     @EnvironmentObject private var theme: ThemeStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var activeLogin: LoginTarget?
+    @State private var activeDeepLink: CampusDeepLinkDestination?
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -71,6 +80,41 @@ struct RootTabView: View {
             guard let target else { return }
             activeLogin = target
             store.loginRequest = nil
+        }
+        .onOpenURL { url in
+            guard url.scheme?.lowercased() == "xjtu-toolbox" else { return }
+            let target = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
+            switch target {
+            case "agenda":
+                activeDeepLink = .agenda
+            case "focus":
+                activeDeepLink = .focus
+            case "library":
+                activeDeepLink = .library
+            default:
+                break
+            }
+        }
+        .sheet(item: $activeDeepLink) { dest in
+            NavigationStack {
+                Group {
+                    switch dest {
+                    case .agenda:
+                        AgendaView()
+                    case .focus:
+                        MindfulFocusView()
+                    case .library:
+                        LibraryView(library: store.library)
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("完成") { activeDeepLink = nil }
+                    }
+                }
+            }
+            .environmentObject(store)
+            .environmentObject(theme)
         }
         .onChange(of: scenePhase) { _, newPhase in
             store.handleScenePhaseChange(newPhase)
@@ -333,6 +377,11 @@ struct HomeView: View {
                             Text("这是今日最后一项安排 · 点击查看全部日程")
                                 .font(.caption)
                                 .foregroundStyle(Color.white.opacity(0.82))
+                        }
+
+                        if !next.isAllDay {
+                            let after = remaining.count > 1 ? remaining[1] : nil
+                            HomeLiveActivityToggleRow(live: store.liveActivity, item: next, nextItem: after)
                         }
                     } else {
                         Text(totalToday.isEmpty ? "今天没有待办日程" : "今天的安排已悉数完成")
@@ -868,7 +917,7 @@ struct ToolsView: View {
 
     private enum ToolDestination: Hashable {
         case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, termReport, transcript, attendance, degree, textbook, studyArchive, evaluation, faculty
-        case library, venue, card, inbox, activities, fitness, calendar, reminders, campusMap, bus, yellowPage, qrLogin, webvpn
+        case library, venue, card, inbox, activities, fitness, calendar, reminders, dynamicIsland, campusMap, bus, yellowPage, qrLogin, webvpn
         case breathing, moodJournal, mindfulFocus, comfortNote
     }
 
@@ -908,6 +957,7 @@ struct ToolsView: View {
         ToolEntry(section: .life, title: "体测成绩", subtitle: "年度体质健康明细", icon: "figure.run", color: Color.campusGreen, keywords: "体测 体育 成绩", destination: .fitness),
         ToolEntry(section: .life, title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, keywords: "放假 作息 时间表 原图", destination: .calendar),
         ToolEntry(section: .life, title: "智能提醒", subtitle: "课前·考试·DDL 本地通知", icon: "bell.and.waves.left.and.right.fill", color: Color.campusOrange, keywords: "提醒 通知 闹钟 ddl 课前 考前", destination: .reminders),
+        ToolEntry(section: .life, title: "灵动岛", subtitle: "课程·专注·选座实时活动", icon: "dot.radiowaves.left.and.right", color: Color.campusBlue, keywords: "live activity 锁屏 实时活动 上岛", destination: .dynamicIsland),
         ToolEntry(section: .life, title: "校园地图", subtitle: "四校区建筑·食堂·步行导航", icon: "map.fill", color: Color.campusTeal, keywords: "导航 教学楼 食堂 图书馆 创新港 兴庆 雁塔 曲江", destination: .campusMap),
         ToolEntry(section: .life, title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, keywords: "班车 创新港 兴庆 雁塔", destination: .bus),
         ToolEntry(section: .life, title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, keywords: "电话 部门 办公", destination: .yellowPage),
@@ -1041,6 +1091,7 @@ struct ToolsView: View {
         case .fitness: FitnessScoreView(fitnessStore: store.fitness)
         case .calendar: SchoolCalendarView(calendarStore: store.calendar)
         case .reminders: CampusReminderSettingsView()
+        case .dynamicIsland: CampusDynamicIslandView()
         case .campusMap: CampusMapView()
         case .bus: CampusBusView(busStore: store.bus)
         case .yellowPage: CampusYellowPageView(store: store.yellowPage)
@@ -1092,6 +1143,10 @@ struct ProfileView: View {
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: CampusReminderSettingsView()) {
                         ProfileRow(icon: "bell.and.waves.left.and.right.fill", title: "智能日程提醒", detail: "课前、考试、思源待办与自建日程本地通知", showsChevron: true)
+                    }
+                    Divider().padding(.leading, 56)
+                    NavigationLink(destination: CampusDynamicIslandView()) {
+                        ProfileRow(icon: "dot.radiowaves.left.and.right", title: "灵动岛与实时活动", detail: "课程倒计时、白噪音专注与图书馆座位上岛", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: CampusTermReportView()) {
@@ -1310,7 +1365,38 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.31"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.32"
+    }
+}
+
+private struct HomeLiveActivityToggleRow: View {
+    @ObservedObject var live: CampusLiveActivityStore
+    let item: AgendaItem
+    let nextItem: AgendaItem?
+
+    var body: some View {
+        let isActive = (live.activeAgendaTitle == item.title && live.activeAgendaLocation == item.location)
+        Button {
+            Task {
+                if isActive {
+                    await live.endAgendaActivities()
+                } else {
+                    await live.startOrUpdateAgenda(item: item, nextItem: nextItem)
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isActive ? "dot.radiowaves.left.and.right" : "rectangle.topthird.inset.filled")
+                    .font(.caption2.weight(.bold))
+                Text(isActive ? "灵动岛显示中 · 点击结束" : "固定到灵动岛")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(isActive ? Color.white.opacity(0.28) : Color.white.opacity(0.16), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -1359,7 +1445,7 @@ struct AboutView: View {
                     Text("关于应用")
                         .font(.headline)
                         .foregroundStyle(Color.campusInk)
-                    Text("陪伴交大日常的校园助手，整合课表日程/节假日/智能提醒、教务处原图校历、四校区离线地图与步行导航、学期学业报告、全校开课与培养方案、电子成绩单、课程考勤、教材与学辅资料库、成绩分项与绩点模拟、图书馆选座与体育场馆、思源学堂、校园卡/消费洞察与干饭人账单、电脑扫码登录、评教体测、校园消息活动及情绪舒缓空间。")
+                    Text("陪伴交大日常的校园助手，整合课表日程/节假日/智能提醒、灵动岛与锁屏实时活动、教务处原图校历、四校区离线地图与步行导航、学期学业报告、全校开课与培养方案、电子成绩单、课程考勤、教材与学辅资料库、成绩分项与绩点模拟、图书馆选座与体育场馆、思源学堂、校园卡/消费洞察与干饭人账单、电脑扫码登录、评教体测、校园消息活动及情绪舒缓空间。")
                         .font(.subheadline)
                         .foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)

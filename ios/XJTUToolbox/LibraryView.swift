@@ -271,6 +271,15 @@ struct LibraryView: View {
                 library.handleScannedQR(qr)
             }
         }
+        .onChange(of: library.activeBooking) { _, booking in
+            if let booking {
+                if store.liveActivity.autoSyncLibrary || store.liveActivity.activeLibrarySeat != nil {
+                    Task { await store.liveActivity.startOrUpdateLibrary(booking: booking, force: false) }
+                }
+            } else if store.liveActivity.activeLibrarySeat != nil {
+                Task { await store.liveActivity.endLibraryActivities() }
+            }
+        }
         .fullScreenCover(isPresented: $showFullscreenPlan) {
             if let layout = library.planLayout, let images = library.planImages {
                 LibraryPlanFullscreenView(
@@ -408,6 +417,9 @@ struct LibraryView: View {
                         }
                     }
                 }
+            }
+            if let active {
+                LibraryLiveActivityToggleButton(live: store.liveActivity, booking: active)
             }
         }
         .padding(16)
@@ -1761,5 +1773,35 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
             }
         }
+    }
+}
+
+private struct LibraryLiveActivityToggleButton: View {
+    @ObservedObject var live: CampusLiveActivityStore
+    let booking: LibraryMyBooking
+
+    var body: some View {
+        let isActive = (live.activeLibrarySeat != nil && live.activeLibrarySeat == booking.seatId)
+        Button {
+            Task {
+                if isActive {
+                    await live.endLibraryActivities()
+                } else {
+                    await live.startOrUpdateLibrary(booking: booking, force: true)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isActive ? "dot.radiowaves.left.and.right" : "rectangle.topthird.inset.filled")
+                    .font(.caption2.weight(.bold))
+                Text(isActive ? "灵动岛显示中 · 点击结束" : "将当前座位固定到灵动岛")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(isActive ? Color.campusGreen : Color.campusBlue)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background((isActive ? Color.campusGreen : Color.campusBlue).opacity(0.10), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

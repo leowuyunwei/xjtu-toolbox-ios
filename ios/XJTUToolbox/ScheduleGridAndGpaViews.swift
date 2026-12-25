@@ -565,6 +565,39 @@ struct CourseDetailSheet: View {
                         .buttonStyle(.plain)
                     }
 
+                    Button {
+                        Task {
+                            await store.liveActivity.startOrUpdateCourse(
+                                course,
+                                termMonday: store.termMondayDate(),
+                                totalWeeks: store.totalWeeks
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(Color.campusPurple, in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("固定本课程到灵动岛")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Color.campusInk)
+                                Text(store.liveActivity.statusMessage ?? "将最近一次上课时间与教室同步到灵动岛与锁屏")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.campusMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "plus.circle.fill")
+                                .foregroundStyle(Color.campusPurple)
+                        }
+                        .padding(15)
+                        .campusCard()
+                    }
+                    .buttonStyle(.plain)
+
                     if !matchingChanges.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("相关调停补课记录")
