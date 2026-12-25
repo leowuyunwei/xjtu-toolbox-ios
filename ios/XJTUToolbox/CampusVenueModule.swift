@@ -203,7 +203,7 @@ struct VenueActionResult: Equatable {
 private final class VenueRedirectDelegate: NSObject, URLSessionDataDelegate {
     let cookieJar: CampusCookieJar
     private let lock = NSLock()
-    private var rewriteToWebVPN = false
+    private var rewriteToWebVPN = true
 
     init(cookieJar: CampusCookieJar) {
         self.cookieJar = cookieJar
@@ -292,7 +292,7 @@ final class CampusVenueAPI {
     private let delegate: VenueRedirectDelegate
     private let session: URLSession
 
-    var usingWebVPN = false
+    var usingWebVPN = true
     private var isSessionReady = false
     var onAttemptSilentCasRenewal: (() async -> Bool)?
 
@@ -305,6 +305,7 @@ final class CampusVenueAPI {
 
     init() {
         let del = VenueRedirectDelegate(cookieJar: cookieJar)
+        del.setRewriteToWebVPN(true)
         self.delegate = del
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpCookieStorage = nil
@@ -333,9 +334,10 @@ final class CampusVenueAPI {
     }
 
     func resetForLogout() {
+        usingWebVPN = true
         isSessionReady = false
         cookieJar.clear()
-        delegate.setRewriteToWebVPN(usingWebVPN)
+        delegate.setRewriteToWebVPN(true)
     }
 
     private func resolveURL(_ plain: String) -> String {
@@ -995,7 +997,7 @@ final class CampusVenueStore: ObservableObject {
     @Published private(set) var cancelingOrderId: String?
 
     @Published private(set) var requiresLogin = false
-    @Published private(set) var usingWebVPN = false
+    @Published private(set) var usingWebVPN = true
     @Published var errorMessage: String?
     @Published var statusBanner: String?
 
@@ -1061,8 +1063,8 @@ final class CampusVenueStore: ObservableObject {
     func toggleWebVPN(_ enabled: Bool) async {
         loadGeneration += 1
         sessionGeneration += 1
-        usingWebVPN = enabled
-        api.usingWebVPN = enabled
+        usingWebVPN = true
+        api.usingWebVPN = true
         orders = []
         ordersPage = 1
         ordersHasMore = false
@@ -1262,14 +1264,7 @@ struct CampusVenueView: View {
         .navigationTitle("体育场馆")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    Task { await venueStore.toggleWebVPN(!venueStore.usingWebVPN) }
-                } label: {
-                    Image(systemName: venueStore.usingWebVPN ? "network.badge.shield.half.filled" : "wifi")
-                }
-                .accessibilityLabel(venueStore.usingWebVPN ? "切换为校园直连" : "切换为校外 WebVPN")
-
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     webSheetTarget = VenueIdentifiableURL(
                         title: "体育场馆官网",
@@ -1329,7 +1324,7 @@ struct CampusVenueView: View {
                     .font(.title2.bold())
                     .foregroundStyle(.white)
                 Spacer()
-                Text(venueStore.usingWebVPN ? "WebVPN" : "校园直连")
+                Label("WebVPN", systemImage: "network.badge.shield.half.filled")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 9)

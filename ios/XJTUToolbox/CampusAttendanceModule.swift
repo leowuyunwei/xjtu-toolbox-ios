@@ -120,20 +120,34 @@ struct AttendanceLeaveItem: Identifiable, Equatable {
     let affectedCourses: [String]
 }
 
+enum CampusCourseCheckInState: Equatable {
+    case checkedIn(badge: String, detail: String, status: AttendanceStatus)
+    case absent(detail: String)
+    case uncheckedUrgent(badge: String, detail: String)
+    case uncheckedUpcoming(detail: String)
+    case syncing
+    case unavailable(detail: String)
+
+    var isCheckedIn: Bool {
+        if case .checkedIn = self { return true }
+        return false
+    }
+}
+
 // MARK: - Redirect & Session Helper
 
 private final class KqRedirectDelegate: NSObject, URLSessionDataDelegate {
     let cookieJar: CampusCookieJar
     private let lock = NSLock()
     private var intendedHost: String?
-    private var usingWebVPN = false
+    private var usingWebVPN = true
     private var capturedLandingURL: URL?
 
     init(cookieJar: CampusCookieJar) {
         self.cookieJar = cookieJar
     }
 
-    func prepare(intendedHost: String?, usingWebVPN: Bool = false) {
+    func prepare(intendedHost: String?, usingWebVPN: Bool = true) {
         lock.lock()
         self.intendedHost = intendedHost
         self.usingWebVPN = usingWebVPN
@@ -277,7 +291,7 @@ final class CampusAttendanceAPI {
     private var authToken: String?
     private var resolvedBaseURL: String?
     private(set) var resolvedPortalName: String = "课程考勤"
-    var usingWebVPN = false
+    var usingWebVPN = true
     var onAttemptSilentCasRenewal: (() async -> Bool)?
 
     private static let dayDateFormatter: DateFormatter = {
@@ -316,8 +330,9 @@ final class CampusAttendanceAPI {
         authToken = nil
         resolvedBaseURL = nil
         resolvedPortalName = "课程考勤"
+        usingWebVPN = true
         cookieJar.clear()
-        delegate.prepare(intendedHost: nil)
+        delegate.prepare(intendedHost: nil, usingWebVPN: true)
     }
 
     // MARK: - Auth Flow
@@ -587,7 +602,30 @@ final class CampusAttendanceAPI {
             "semesterId": term.id
         ]
         let rows = try await fetchAllPages(path: "/student/pc/attendance-records/page", filter: filter)
+        return Self.parseRecordRows(rows, term: term)
+    }
 
+    func fetchTodayRecords(dateString: String, preferredTerm: AttendanceTerm?) async throws -> [AttendanceRecordItem] {
+        let term: AttendanceTerm?
+        if let preferredTerm {
+            term = preferredTerm
+        } else {
+            term = try await fetchTerms().first
+        }
+        guard let term else { return [] }
+        let filter: [String: Any] = [
+            "startDate": dateString,
+            "endDate": dateString,
+            "courseName": "",
+            "courseCode": "",
+            "attendanceStatus": "",
+            "semesterId": term.id
+        ]
+        let rows = try await fetchAllPages(path: "/student/pc/attendance-records/page", filter: filter, maxPages: 3)
+        return Self.parseRecordRows(rows, term: term)
+    }
+
+    private static func parseRecordRows(_ rows: [[String: Any]], term: AttendanceTerm) -> [AttendanceRecordItem] {
         let items: [AttendanceRecordItem] = rows.compactMap { row in
             let rawStatus = (Self.firstString(in: row, keys: ["attendanceStatus", "status"]) ?? "").uppercased()
             if Self.nonResultStatuses.contains(rawStatus) { return nil }
@@ -1081,13 +1119,20 @@ final class CampusAttendanceStore: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var isMutating = false
     @Published private(set) var requiresLogin = false
-    @Published private(set) var usingWebVPN = false
+    @Published private(set) var usingWebVPN = true
     @Published private(set) var resolvedPortalName = "课程考勤"
+    @Published private(set) var todayDateString: String = ""
+    @Published private(set) var todayRecords: [AttendanceRecordItem] = []
+    @Published private(set) var todayStreams: [AttendanceSwipeStream] = []
+    @Published private(set) var lastTodaySyncAt: Date?
+    @Published private(set) var isSyncingToday = false
+    @Published private(set) var todaySyncError: String?
     @Published var errorMessage: String?
     @Published var infoMessage: String?
 
     let api = CampusAttendanceAPI()
     private var loadGeneration = 0
+    private var todaySyncGeneration = 0
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
         didSet { api.onAttemptSilentCasRenewal = onAttemptSilentCasRenewal }
@@ -1111,6 +1156,7 @@ final class CampusAttendanceStore: ObservableObject {
 
     func resetForLogout() {
         loadGeneration += 1
+        todaySyncGeneration += 1
         sessionGeneration += 1
         api.resetForLogout()
         terms = []
@@ -1119,9 +1165,16 @@ final class CampusAttendanceStore: ObservableObject {
         courseStats = []
         streams = []
         leaves = []
+        todayDateString = ""
+        todayRecords = []
+        todayStreams = []
+        lastTodaySyncAt = nil
+        isSyncingToday = false
+        todaySyncError = nil
         isLoading = false
         isMutating = false
         requiresLogin = false
+        usingWebVPN = true
         resolvedPortalName = "课程考勤"
         errorMessage = nil
         infoMessage = nil
@@ -1151,6 +1204,10 @@ final class CampusAttendanceStore: ObservableObject {
                 guard gen == loadGeneration else { return }
                 records = fetchedRecords
                 courseStats = Self.computeStats(from: fetchedRecords)
+                let todayStr = CampusStore.campusDateString(from: .now)
+                todayDateString = todayStr
+                todayRecords = fetchedRecords.filter { $0.date == todayStr }
+                lastTodaySyncAt = Date()
             } else {
                 records = []
                 courseStats = []
@@ -1205,6 +1262,10 @@ final class CampusAttendanceStore: ObservableObject {
             guard gen == loadGeneration else { return }
             streams = fetched
             usingWebVPN = api.usingWebVPN
+            let todayStr = CampusStore.campusDateString(from: .now)
+            todayDateString = todayStr
+            todayStreams = fetched.filter { $0.collectTime.hasPrefix(todayStr) }
+            lastTodaySyncAt = Date()
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             guard gen == loadGeneration else { return }
             requiresLogin = true
@@ -1283,12 +1344,165 @@ final class CampusAttendanceStore: ObservableObject {
     func toggleWebVPN() async {
         sessionGeneration += 1
         isMutating = false
-        api.usingWebVPN.toggle()
-        usingWebVPN = api.usingWebVPN
+        api.usingWebVPN = true
+        usingWebVPN = true
         streams = []
         leaves = []
         api.resetForLogout()
         await loadInitial(force: true)
+    }
+
+    func refreshTodayStatus(force: Bool = false) async {
+        let todayStr = CampusStore.campusDateString(from: .now)
+        if !force {
+            if isSyncingToday { return }
+            if todayDateString == todayStr,
+               let synced = lastTodaySyncAt,
+               Date().timeIntervalSince(synced) < 60 {
+                return
+            }
+        }
+        todaySyncGeneration += 1
+        let gen = todaySyncGeneration
+        isSyncingToday = true
+        todaySyncError = nil
+        defer {
+            if gen == todaySyncGeneration {
+                isSyncingToday = false
+            }
+        }
+
+        do {
+            let fetchedStreams = try await api.fetchStreams(daysBack: 1)
+            guard gen == todaySyncGeneration else { return }
+            let filteredStreams = fetchedStreams.filter { $0.collectTime.hasPrefix(todayStr) }
+            todayStreams = filteredStreams
+            todayDateString = todayStr
+            todaySyncError = nil
+            lastTodaySyncAt = Date()
+
+            let preferredTerm = terms.first(where: { $0.id == selectedTermId }) ?? terms.first
+            if let fetchedTodayRecords = try? await api.fetchTodayRecords(dateString: todayStr, preferredTerm: preferredTerm),
+               gen == todaySyncGeneration {
+                todayRecords = fetchedTodayRecords.filter { $0.date == todayStr }
+            }
+        } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
+            guard gen == todaySyncGeneration else { return }
+            todaySyncError = "考勤会话需重新登录"
+        } catch where CampusAPI.isCancellationError(error) {
+            return
+        } catch {
+            guard gen == todaySyncGeneration else { return }
+            todaySyncError = "暂无法同步考勤"
+        }
+    }
+
+    func isCourseCheckedInToday(_ course: Course, now: Date = .now) -> Bool {
+        checkInState(for: course, now: now).isCheckedIn
+    }
+
+    func checkInState(for course: Course, now: Date = .now) -> CampusCourseCheckInState {
+        let cal = ExamCountdown.campusCalendar
+        let todayStr = CampusStore.campusDateString(from: now)
+        let nowMin = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        let summer = XjtuBellTime.isSummerTime(now: now)
+        let courseStartMin = XjtuBellTime.slot(for: course.start, summer: summer)?.startMinuteOfDay ?? (course.start * 60)
+        let courseEndMin = XjtuBellTime.slot(for: max(course.start, course.end), summer: summer)?.endMinuteOfDay ?? (courseStartMin + 50)
+
+        // 1. Check settled attendance records first
+        let recordPool = todayDateString == todayStr
+            ? todayRecords
+            : records.filter { $0.date == todayStr }
+        if let matched = recordPool.first(where: { rec in
+            guard rec.date == todayStr else { return false }
+            let sectionsOverlap = rec.startSection == 0 || (rec.startSection <= course.end && rec.endSection >= course.start)
+            guard sectionsOverlap else { return false }
+            return Self.courseMatches(recordName: rec.courseName, recordCode: rec.courseCode, course: course)
+        }) {
+            switch matched.status {
+            case .normal:
+                return .checkedIn(badge: "已考勤 · 正常", detail: matched.location.isEmpty ? "本节已确认出勤" : matched.location, status: .normal)
+            case .late:
+                return .checkedIn(badge: "已考勤 · 迟到", detail: matched.location.isEmpty ? "已记录签到" : matched.location, status: .late)
+            case .leave:
+                return .checkedIn(badge: "已请假", detail: "本节请假已生效", status: .leave)
+            case .absent:
+                return .absent(detail: "系统记为缺勤，如有误请检查打卡")
+            case .unknown:
+                break
+            }
+        }
+
+        // 2. Check real-time effective swipe streams in [start - 30m, end]
+        let streamPool = todayDateString == todayStr
+            ? todayStreams
+            : streams.filter { $0.collectTime.hasPrefix(todayStr) }
+        let roomToken = CampusMaps.buildingOf(course.room).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let windowSwipes: [(stream: AttendanceSwipeStream, minute: Int)] = streamPool.compactMap { s in
+            guard s.effective, let m = Self.minuteOfDay(from: s.collectTime) else { return nil }
+            guard m >= courseStartMin - 30 && m <= courseEndMin else { return nil }
+            return (s, m)
+        }
+        if !windowSwipes.isEmpty {
+            let preferred = windowSwipes
+                .filter { entry in
+                    roomToken.count >= 2 && entry.stream.location.lowercased().contains(roomToken)
+                }
+                .max(by: { $0.minute < $1.minute })
+                ?? windowSwipes.max(by: { $0.minute < $1.minute })
+            if let hit = preferred {
+                let clock = String(format: "%02d:%02d", hit.minute / 60, hit.minute % 60)
+                let loc = hit.stream.location.isEmpty ? "考勤结果结算中" : hit.stream.location
+                return .checkedIn(badge: "已打卡 \(clock)", detail: loc, status: .normal)
+            }
+        }
+
+        // 3. No record or swipe matched yet
+        if isSyncingToday && (lastTodaySyncAt == nil || todayDateString != todayStr) {
+            return .syncing
+        }
+        guard lastTodaySyncAt != nil && todayDateString == todayStr else {
+            return .unavailable(detail: todaySyncError ?? "点击刷新核验本节考勤")
+        }
+
+        let delta = nowMin - courseStartMin
+        if delta >= 3 && nowMin <= courseEndMin {
+            return .uncheckedUrgent(badge: "开课未考勤", detail: "已开课超过 3 分钟，请立即确认打卡")
+        }
+        if delta >= -5 && delta < 3 {
+            let msg = delta < 0 ? "距上课不足 5 分钟，请尽快打卡" : "已开课，尚未检测到打卡"
+            return .uncheckedUrgent(badge: "课前未考勤", detail: msg)
+        }
+        if delta < -5 {
+            return .uncheckedUpcoming(detail: "尚未打卡（课前 30 分钟可刷卡）")
+        }
+        return .uncheckedUpcoming(detail: "暂未查询到本节考勤记录")
+    }
+
+    private static func courseMatches(recordName: String, recordCode: String, course: Course) -> Bool {
+        let rc = recordCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cc = course.courseCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !rc.isEmpty && !cc.isEmpty && rc == cc {
+            return true
+        }
+        let rn = recordName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cn = course.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !rn.isEmpty, !cn.isEmpty else { return false }
+        if rn == cn { return true }
+        return min(rn.count, cn.count) >= 2 && (rn.contains(cn) || cn.contains(rn))
+    }
+
+    private static func minuteOfDay(from collectTime: String) -> Int? {
+        let trimmed = collectTime.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let timePart = trimmed.split(separator: " ").last.map(String.init) ?? trimmed
+        let comps = timePart.split(separator: ":")
+        guard comps.count >= 2,
+              let hour = Int(comps[0]), (0...23).contains(hour),
+              let minute = Int(comps[1]), (0...59).contains(minute) else {
+            return nil
+        }
+        return hour * 60 + minute
     }
 
     private static func computeStats(from records: [AttendanceRecordItem]) -> [AttendanceCourseStatItem] {
@@ -1502,17 +1716,12 @@ struct CampusAttendanceView: View {
                         .foregroundStyle(.white.opacity(0.82))
                 }
                 Spacer()
-                Button {
-                    Task { await attendanceStore.toggleWebVPN() }
-                } label: {
-                    Label(attendanceStore.usingWebVPN ? "WebVPN" : "校园直连", systemImage: attendanceStore.usingWebVPN ? "network.badge.shield.half.filled" : "wifi")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.white.opacity(0.20), in: Capsule())
-                }
-                .buttonStyle(.plain)
+                Label("WebVPN", systemImage: "network.badge.shield.half.filled")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(0.20), in: Capsule())
             }
 
             HStack(spacing: 10) {

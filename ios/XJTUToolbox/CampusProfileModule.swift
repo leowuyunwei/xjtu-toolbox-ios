@@ -68,7 +68,8 @@ private final class HelloRedirectDelegate: NSObject, URLSessionDataDelegate {
     let cookieJar: CampusCookieJar
     private let lock = NSLock()
     private var capturedLandingURL: URL?
-    private var rewriteHelloToWebVPN = false
+    private var capturedToken: String?
+    private var rewriteHelloToWebVPN = true
 
     init(cookieJar: CampusCookieJar) {
         self.cookieJar = cookieJar
@@ -77,6 +78,7 @@ private final class HelloRedirectDelegate: NSObject, URLSessionDataDelegate {
     func resetLanding() {
         lock.lock()
         capturedLandingURL = nil
+        capturedToken = nil
         lock.unlock()
     }
 
@@ -92,6 +94,12 @@ private final class HelloRedirectDelegate: NSObject, URLSessionDataDelegate {
         return capturedLandingURL
     }
 
+    func lastCapturedToken() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedToken
+    }
+
     private func isRewriteEnabled() -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -100,8 +108,21 @@ private final class HelloRedirectDelegate: NSObject, URLSessionDataDelegate {
 
     private func recordLanding(_ url: URL?) {
         guard let url else { return }
+        let extractedToken: String? = {
+            guard WebVPNCodec.isAtTargetSite(url.absoluteString, targetHost: "hello.xjtu.edu.cn") else {
+                return nil
+            }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "token" })?
+                .value?
+                .nilIfBlank
+        }()
         lock.lock()
         capturedLandingURL = url
+        if let extractedToken {
+            capturedToken = extractedToken
+        }
         lock.unlock()
     }
 
@@ -120,10 +141,25 @@ private final class HelloRedirectDelegate: NSObject, URLSessionDataDelegate {
            let rewritten = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
             next.url = rewritten
         }
+        if next.url?.host?.lowercased() == WebVPNCodec.institution {
+            if let ref = next.value(forHTTPHeaderField: "Referer"),
+               !ref.isEmpty,
+               !WebVPNCodec.isWebVpnURL(ref) {
+                next.setValue(WebVPNCodec.toVpnURL(ref), forHTTPHeaderField: "Referer")
+            }
+            if let origin = next.value(forHTTPHeaderField: "Origin"),
+               !origin.isEmpty,
+               !WebVPNCodec.isWebVpnURL(origin) {
+                next.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+            }
+        }
         recordLanding(next.url)
-        if let targetURL = next.url,
-           let header = cookieJar.cookieHeaderValue(for: targetURL) {
-            next.setValue(header, forHTTPHeaderField: "Cookie")
+        if let targetURL = next.url {
+            if let header = cookieJar.cookieHeaderValue(for: targetURL) {
+                next.setValue(header, forHTTPHeaderField: "Cookie")
+            } else {
+                next.setValue(nil, forHTTPHeaderField: "Cookie")
+            }
         }
         completionHandler(next)
     }
@@ -167,11 +203,16 @@ final class CampusProfileAPI {
 
     private var accessToken: String?
     private var systemType: String = defaultSystemType
-    var usingWebVPN = false
+    var usingWebVPN = true
     var onAttemptSilentCasRenewal: (() async -> Bool)?
+
+    var webPortalURL: URL {
+        URL(string: WebVPNCodec.toVpnURL("\(Self.baseURL)/yingxin-pc/")) ?? URL(string: Self.loginURL)!
+    }
 
     init() {
         let del = HelloRedirectDelegate(cookieJar: cookieJar)
+        del.setRewriteToWebVPN(true)
         self.delegate = del
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpCookieStorage = nil
@@ -189,14 +230,14 @@ final class CampusProfileAPI {
     func resetForLogout() {
         accessToken = nil
         systemType = Self.defaultSystemType
-        usingWebVPN = false
+        usingWebVPN = true
         cookieJar.clear()
         delegate.resetLanding()
-        delegate.setRewriteToWebVPN(false)
+        delegate.setRewriteToWebVPN(true)
     }
 
     private func resolveURL(_ plain: String) -> String {
-        usingWebVPN ? WebVPNCodec.toVpnURL(plain) : plain
+        WebVPNCodec.toVpnURL(plain)
     }
 
     // MARK: - OAuth Token Exchange
@@ -206,66 +247,97 @@ final class CampusProfileAPI {
             return
         }
 
+        usingWebVPN = true
+        delegate.setRewriteToWebVPN(true)
+        _ = await CasAuthClient.ensureWebVpnGatewaySession(allowWebKit: true)
         await syncCookiesFromSystem()
-        delegate.setRewriteToWebVPN(usingWebVPN)
 
+        var didResetGateway = false
         var didTryRenewal = false
+        var didTryVpnEntry = false
+
         while true {
-            do {
-                if usingWebVPN {
-                    _ = try await rawGET(
-                        urlString: WebVPNCodec.loginURL.absoluteString,
-                        headers: ["Referer": WebVPNCodec.gatewayOrigin]
-                    )
-                }
+            delegate.resetLanding()
+            let requestURL: String
+            let referer: String
+            if didTryVpnEntry {
+                requestURL = WebVPNCodec.toVpnURL(Self.loginURL)
+                referer = WebVPNCodec.gatewayOrigin
+            } else {
+                requestURL = Self.loginURL
+                referer = "https://org.xjtu.edu.cn/"
+            }
 
-                delegate.resetLanding()
-                let (_, response) = try await rawGET(
-                    urlString: Self.loginURL,
-                    headers: ["Referer": "https://org.xjtu.edu.cn/"]
+            var (data, response) = try await rawGET(
+                urlString: requestURL,
+                headers: ["Referer": referer]
+            )
+            var landedURL = response?.url ?? delegate.lastLandingURL()
+            if let currentURL = landedURL,
+               let html = String(data: data, encoding: .utf8),
+               let auto = CasLoginPages.extractAutoSubmitForm(html, baseURL: currentURL) {
+                let target = auto.actionURL.host?.lowercased() == Self.baseHost
+                    ? (URL(string: WebVPNCodec.toVpnURL(auto.actionURL.absoluteString)) ?? auto.actionURL)
+                    : auto.actionURL
+                let postRes = try await rawPOSTForm(
+                    url: target,
+                    fields: auto.fields,
+                    referer: currentURL.absoluteString
                 )
-                let landedURL = response?.url ?? delegate.lastLandingURL()
-                guard let landedURL else {
-                    throw CampusAPIError.loginRequired
-                }
+                data = postRes.0
+                response = postRes.1
+                landedURL = response?.url ?? delegate.lastLandingURL()
+            }
 
-                let landedStr = landedURL.absoluteString
-                if !WebVPNCodec.isAtTargetSite(landedStr, targetHost: Self.baseHost) {
-                    if !didTryRenewal, await onAttemptSilentCasRenewal?() == true {
-                        didTryRenewal = true
-                        await syncCookiesFromSystem()
-                        continue
-                    }
-                    throw CampusAPIError.loginRequired
-                }
+            guard let finalURL = landedURL else {
+                throw CampusAPIError.loginRequired
+            }
 
-                let token = URLComponents(url: landedURL, resolvingAgainstBaseURL: false)?
+            if WebVPNCodec.isLoginLanding(finalURL) {
+                if !didResetGateway {
+                    didResetGateway = true
+                    CasAuthClient.resetWebVpnCache()
+                    _ = await CasAuthClient.ensureWebVpnGatewaySession(force: true, allowWebKit: true)
+                    await syncCookiesFromSystem()
+                    continue
+                }
+            }
+
+            let token = delegate.lastCapturedToken()
+                ?? URLComponents(url: finalURL, resolvingAgainstBaseURL: false)?
                     .queryItems?
                     .first(where: { $0.name == "token" })?
                     .value?
                     .nilIfBlank
-                    ?? delegate.lastLandingURL()
-                        .flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "token" })?.value?.nilIfBlank }
+                ?? delegate.lastLandingURL()
+                    .flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "token" })?.value?.nilIfBlank }
 
-                guard let token, !token.isEmpty else {
-                    throw CampusAPIError.loginRequired
-                }
-
+            if WebVPNCodec.isAtTargetSite(finalURL.absoluteString, targetHost: Self.baseHost),
+               let token, !token.isEmpty {
                 self.accessToken = token
                 self.systemType = Self.parseSystemType(fromJWT: token)
-                persistCampusCookies()
+                await persistCampusCookies()
                 return
-            } catch let err as URLError where !usingWebVPN && Self.shouldFallbackWebVPN(err) {
-                usingWebVPN = true
-                delegate.setRewriteToWebVPN(true)
-            } catch CampusAPIError.loginRequired {
-                if !didTryRenewal, await onAttemptSilentCasRenewal?() == true {
-                    didTryRenewal = true
-                    await syncCookiesFromSystem()
-                    continue
-                }
-                throw CampusAPIError.loginRequired
             }
+
+            if !didTryRenewal {
+                didTryRenewal = true
+                _ = await onAttemptSilentCasRenewal?()
+                _ = await CasAuthClient.ensureWebVpnGatewaySession(force: true, allowWebKit: true)
+                await syncCookiesFromSystem()
+                continue
+            }
+
+            if !didTryVpnEntry {
+                didTryVpnEntry = true
+                if let oauthURL = URL(string: Self.loginURL) {
+                    _ = await CasAuthClient.ensureWebVpnServiceSession(entryURL: oauthURL, allowWebKit: true)
+                }
+                await syncCookiesFromSystem()
+                continue
+            }
+
+            throw CampusAPIError.loginRequired
         }
     }
 
@@ -288,6 +360,10 @@ final class CampusProfileAPI {
                     "Accept": "application/json, text/plain, */*"
                 ]
                 let (data, response) = try await rawGET(urlString: urlString, headers: headers)
+                if let finalURL = response?.url, WebVPNCodec.isLoginLanding(finalURL) {
+                    CasAuthClient.resetWebVpnCache()
+                    throw CampusAPIError.loginRequired
+                }
                 let status = response?.statusCode ?? 200
                 if status == 401 || status == 403 {
                     throw CampusAPIError.loginRequired
@@ -301,7 +377,16 @@ final class CampusProfileAPI {
                 }
                 let state = Self.intValue(json["state"])
                 if state != 200 {
-                    throw CampusAPIError.loginRequired
+                    let msg = Self.stringValue(json["message"])
+                    let isAuthErr = state == 401 || state == 403
+                        || msg.contains("登录")
+                        || msg.contains("过期")
+                        || msg.contains("失效")
+                        || msg.lowercased().contains("token")
+                    if isAuthErr || !didReauth {
+                        throw CampusAPIError.loginRequired
+                    }
+                    throw CampusAPIError.service(msg.isEmpty ? "学籍档案接口返回状态 \(state)" : "学籍档案接口返回：\(msg)")
                 }
                 guard let dataObj = json["data"] as? [String: Any],
                       let stu = dataObj["studentBean"] as? [String: Any] else {
@@ -311,7 +396,7 @@ final class CampusProfileAPI {
                 let rawSno = Self.stringValue(stu["sno"])
                 let fallbackAccount = Self.stringValue(stu["account"])
 
-                persistCampusCookies()
+                await persistCampusCookies()
                 return CampusStudentProfile(
                     name: Self.stringValue(stu["name"]),
                     sno: rawSno.isEmpty ? fallbackAccount : rawSno,
@@ -342,11 +427,6 @@ final class CampusProfileAPI {
                     continue
                 }
                 throw CampusAPIError.loginRequired
-            } catch let err as URLError where !usingWebVPN && Self.shouldFallbackWebVPN(err) {
-                usingWebVPN = true
-                delegate.setRewriteToWebVPN(true)
-                accessToken = nil
-                try await ensureAccessToken(forceRefresh: true)
             }
         }
     }
@@ -398,6 +478,30 @@ final class CampusProfileAPI {
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)
         }
+        if let header = cookieJar.cookieHeaderValue(for: url) {
+            req.setValue(header, forHTTPHeaderField: "Cookie")
+        }
+        let (data, response) = try await session.data(for: req)
+        return (data, response as? HTTPURLResponse)
+    }
+
+    private func rawPOSTForm(
+        url: URL,
+        fields: [String: String],
+        referer: String
+    ) async throws -> (Data, HTTPURLResponse?) {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._*")
+        let encoded = fields.map { key, value in
+            let ek = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+            let ev = (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value).replacingOccurrences(of: "%20", with: "+")
+            return "\(ek)=\(ev)"
+        }.joined(separator: "&")
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
+        req.httpMethod = "POST"
+        req.httpBody = encoded.data(using: .utf8)
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue(referer, forHTTPHeaderField: "Referer")
+        req.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
         if let header = cookieJar.cookieHeaderValue(for: url) {
             req.setValue(header, forHTTPHeaderField: "Cookie")
         }
@@ -464,10 +568,18 @@ final class CampusProfileAPI {
         cookieJar.setCookies(SessionCookieVault.promoteSessionCookies(wkCookies))
     }
 
-    private func persistCampusCookies() {
+    private func persistCampusCookies() async {
         let all = cookieJar.allCookies().filter { $0.domain.lowercased().contains("xjtu.edu.cn") }
         guard !all.isEmpty else { return }
-        SessionCookieVault.save(SessionCookieVault.promoteSessionCookies(all))
+        let promoted = SessionCookieVault.promoteSessionCookies(all)
+        SessionCookieVault.save(promoted)
+        let wkStore = WKWebsiteDataStore.default().httpCookieStore
+        for cookie in promoted where cookie.domain.lowercased().contains("hello.xjtu.edu.cn")
+            || cookie.domain.lowercased().contains("webvpn.xjtu.edu.cn") {
+            await withCheckedContinuation { continuation in
+                wkStore.setCookie(cookie) { continuation.resume() }
+            }
+        }
     }
 }
 
@@ -732,6 +844,7 @@ struct CampusStudentArchiveDetailView: View {
     @ObservedObject var profileStore: CampusProfileStore
     @State private var copiedToast: String?
     @State private var toastDismissTask: Task<Void, Never>?
+    @State private var showPortalWeb = false
 
     var body: some View {
         ScrollView {
@@ -776,7 +889,14 @@ struct CampusStudentArchiveDetailView: View {
         .navigationTitle("学籍档案")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    showPortalWeb = true
+                } label: {
+                    Image(systemName: "safari")
+                }
+                .accessibilityLabel("在网页版打开学籍档案")
+
                 Button {
                     Task { await profileStore.load(force: true, silent: false) }
                 } label: {
@@ -784,6 +904,9 @@ struct CampusStudentArchiveDetailView: View {
                 }
                 .accessibilityLabel("刷新学籍档案")
             }
+        }
+        .sheet(isPresented: $showPortalWeb) {
+            SharedSessionWebSheet(url: profileStore.api.webPortalURL, title: "学籍档案（迎新系统）")
         }
         .safeRefreshable {
             await profileStore.load(force: true, silent: false)

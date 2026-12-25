@@ -1,6 +1,19 @@
 import BackgroundTasks
 import SwiftUI
 import UIKit
+import UserNotifications
+
+final class CampusNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = CampusNotificationDelegate()
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+}
 
 enum CampusBackgroundKeepAlive {
     static let taskIdentifier = "cn.xjtu.toolbox.ios.keepalive"
@@ -46,6 +59,7 @@ enum CampusBackgroundKeepAlive {
             }
         }
         let work = Task { @MainActor in
+            await CampusLiveActivityStore.pruneExpiredActivitiesGlobal()
             let api = sharedAPI ?? CampusAPI()
             let ok = await api.backgroundKeepAlive()
             finishOnce(ok)
@@ -63,6 +77,7 @@ struct XJTUToolboxApp: App {
     @StateObject private var theme = ThemeStore()
 
     init() {
+        UNUserNotificationCenter.current().delegate = CampusNotificationDelegate.shared
         CampusBackgroundKeepAlive.registerHandler()
         Self.configureFixedTabBarAppearance()
     }

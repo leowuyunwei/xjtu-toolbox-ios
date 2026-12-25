@@ -187,7 +187,7 @@ private enum TextbookPageDiskCache {
 private final class TextbookRedirectDelegate: NSObject, URLSessionDataDelegate {
     let cookieJar: CampusCookieJar
     private let lock = NSLock()
-    private var usingWebVPN = false
+    private var usingWebVPN = true
 
     init(cookieJar: CampusCookieJar) {
         self.cookieJar = cookieJar
@@ -301,13 +301,14 @@ final class CampusTextbookAPI {
     private let cookieJar = CampusCookieJar()
     private let delegate: TextbookRedirectDelegate
     private let session: URLSession
-    var usingWebVPN = false
+    var usingWebVPN = true
     private var primedJpgPaths = Set<String>()
 
     var onAttemptSilentCasRenewal: (() async -> Bool)?
 
     init() {
         let del = TextbookRedirectDelegate(cookieJar: cookieJar)
+        del.setUsingWebVPN(true)
         self.delegate = del
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpCookieStorage = nil
@@ -323,9 +324,10 @@ final class CampusTextbookAPI {
     }
 
     func resetForLogout() {
+        usingWebVPN = true
         cookieJar.clear()
         primedJpgPaths.removeAll()
-        delegate.setUsingWebVPN(usingWebVPN)
+        delegate.setUsingWebVPN(true)
     }
 
     func currentPortalWebURL() -> URL {
@@ -888,7 +890,7 @@ final class CampusTextbookStore: ObservableObject {
     @Published private(set) var isLoadingMore = false
     @Published private(set) var isResolvingReader = false
     @Published private(set) var requiresLogin = false
-    @Published private(set) var usingWebVPN = false
+    @Published private(set) var usingWebVPN = true
     @Published var errorMessage: String?
 
     let api = CampusTextbookAPI()
@@ -903,8 +905,8 @@ final class CampusTextbookStore: ObservableObject {
     func toggleWebVPN() async {
         searchGeneration += 1
         errorMessage = nil
-        api.usingWebVPN.toggle()
-        usingWebVPN = api.usingWebVPN
+        api.usingWebVPN = true
+        usingWebVPN = true
         api.resetForLogout()
         if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             await search()
@@ -1129,14 +1131,7 @@ struct CampusTextbookView: View {
             }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    Task { await textbookStore.toggleWebVPN() }
-                } label: {
-                    Image(systemName: textbookStore.usingWebVPN ? "network.badge.shield.half.filled" : "wifi")
-                }
-                .accessibilityLabel(textbookStore.usingWebVPN ? "切换为校园直连" : "切换为校外 WebVPN")
-
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     Task {
                         await textbookStore.prepareWebCookies()
@@ -1164,9 +1159,18 @@ struct CampusTextbookView: View {
 
     private var heroCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("交大教材教参")
-                .font(.title2.bold())
-                .foregroundStyle(.white)
+            HStack {
+                Text("交大教材教参")
+                    .font(.title2.bold())
+                    .foregroundStyle(.white)
+                Spacer()
+                Label("WebVPN", systemImage: "network.badge.shield.half.filled")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.22), in: Capsule())
+            }
             Text("按课表或关键词一键查找馆藏电子教材并在线阅读")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.88))

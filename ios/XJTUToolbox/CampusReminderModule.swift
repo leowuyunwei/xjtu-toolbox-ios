@@ -39,6 +39,46 @@ struct CampusReminderSettings: Codable, Equatable {
     var examEnabled: Bool = true
     var lmsEnabled: Bool = true
     var customEventEnabled: Bool = true
+    var attendanceCheckInEnabled: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case courseEnabled
+        case courseLeadMinutes
+        case examEnabled
+        case lmsEnabled
+        case customEventEnabled
+        case attendanceCheckInEnabled
+    }
+
+    init(
+        isEnabled: Bool = false,
+        courseEnabled: Bool = true,
+        courseLeadMinutes: Int = 15,
+        examEnabled: Bool = true,
+        lmsEnabled: Bool = true,
+        customEventEnabled: Bool = true,
+        attendanceCheckInEnabled: Bool = true
+    ) {
+        self.isEnabled = isEnabled
+        self.courseEnabled = courseEnabled
+        self.courseLeadMinutes = courseLeadMinutes
+        self.examEnabled = examEnabled
+        self.lmsEnabled = lmsEnabled
+        self.customEventEnabled = customEventEnabled
+        self.attendanceCheckInEnabled = attendanceCheckInEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        courseEnabled = try c.decodeIfPresent(Bool.self, forKey: .courseEnabled) ?? true
+        courseLeadMinutes = try c.decodeIfPresent(Int.self, forKey: .courseLeadMinutes) ?? 15
+        examEnabled = try c.decodeIfPresent(Bool.self, forKey: .examEnabled) ?? true
+        lmsEnabled = try c.decodeIfPresent(Bool.self, forKey: .lmsEnabled) ?? true
+        customEventEnabled = try c.decodeIfPresent(Bool.self, forKey: .customEventEnabled) ?? true
+        attendanceCheckInEnabled = try c.decodeIfPresent(Bool.self, forKey: .attendanceCheckInEnabled) ?? true
+    }
 }
 
 struct CampusScheduledReminderPreview: Identifiable, Equatable {
@@ -54,6 +94,7 @@ struct CampusScheduledReminderPreview: Identifiable, Equatable {
 @MainActor
 final class CampusReminderStore: ObservableObject {
     static let idPrefix = "cn.xjtu.toolbox.reminder."
+    static let attendanceIdPrefix = "cn.xjtu.toolbox.attendance."
     private static let testNotificationId = "cn.xjtu.toolbox.reminder.test"
     private static let settingsKey = "campus.reminders.settings.v1"
     private static let maxScheduledCount = 56
@@ -248,13 +289,106 @@ final class CampusReminderStore: ObservableObject {
         resyncGeneration += 1
         let center = UNUserNotificationCenter.current()
         let pending = await center.pendingNotificationRequests()
-        let ids = pending.map(\.identifier).filter { $0.hasPrefix(Self.idPrefix) }
+        let ids = pending.map(\.identifier).filter {
+            $0.hasPrefix(Self.idPrefix) || $0.hasPrefix(Self.attendanceIdPrefix)
+        }
         if !ids.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: ids)
         }
         plannedReminders = []
         pendingSystemCount = 0
         lastSyncedAt = nil
+    }
+
+    func syncTodayAttendanceCheckInAlerts(
+        coursesToday: [Course],
+        isCheckedIn: (Course) -> Bool,
+        now: Date = .now
+    ) async {
+        let center = UNUserNotificationCenter.current()
+        let existing = await center.pendingNotificationRequests()
+        let staleIds = existing.map(\.identifier).filter { $0.hasPrefix(Self.attendanceIdPrefix) }
+        if !staleIds.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: staleIds)
+        }
+
+        let notifSettings = await center.notificationSettings()
+        authorizationStatus = notifSettings.authorizationStatus
+        guard settings.attendanceCheckInEnabled, isAuthorizedForAlerts else { return }
+
+        let cal = ExamCountdown.campusCalendar
+        let todayStart = cal.startOfDay(for: now)
+        let summer = XjtuBellTime.isSummerTime(now: now)
+        let dayKey = CampusStore.campusDateString(from: now)
+        let earliest = now.addingTimeInterval(5)
+
+        for course in coursesToday where !isCheckedIn(course) {
+            guard let slot = XjtuBellTime.slot(for: course.start, summer: summer),
+                  let startAt = cal.date(bySettingHour: slot.startHour, minute: slot.startMinute, second: 0, of: todayStart) else {
+                continue
+            }
+            let loc = course.room.trimmingCharacters(in: .whitespacesAndNewlines)
+            let locSuffix = loc.isEmpty ? "" : " · \(loc)"
+            let hash = stableHash("att|\(dayKey)|\(course.id)")
+
+            if let pre5 = cal.date(byAdding: .minute, value: -5, to: startAt), pre5 > earliest {
+                let content = UNMutableNotificationContent()
+                content.title = "课前考勤提醒 · \(course.name)"
+                content.body = "距上课还有 5 分钟，尚未检测到考勤打卡\(locSuffix)"
+                content.sound = .default
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: pre5)
+                comps.calendar = cal
+                comps.timeZone = cal.timeZone
+                let req = UNNotificationRequest(
+                    identifier: "\(Self.attendanceIdPrefix)pre5.\(hash)",
+                    content: content,
+                    trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                )
+                try? await center.add(req)
+            }
+
+            if let post3 = cal.date(byAdding: .minute, value: 3, to: startAt), post3 > earliest {
+                let content = UNMutableNotificationContent()
+                content.title = "开课未考勤提醒 · \(course.name)"
+                content.body = "已开课 3 分钟仍未检测到考勤记录，请尽快打卡\(locSuffix)"
+                content.sound = .default
+                var comps = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: post3)
+                comps.calendar = cal
+                comps.timeZone = cal.timeZone
+                let req = UNNotificationRequest(
+                    identifier: "\(Self.attendanceIdPrefix)post3.\(hash)",
+                    content: content,
+                    trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                )
+                try? await center.add(req)
+            }
+        }
+    }
+
+    func sendImmediateAttendanceAlert(course: Course, isPostStart: Bool) async {
+        let center = UNUserNotificationCenter.current()
+        let notifSettings = await center.notificationSettings()
+        authorizationStatus = notifSettings.authorizationStatus
+        guard settings.attendanceCheckInEnabled, isAuthorizedForAlerts else { return }
+
+        let dayKey = CampusStore.campusDateString(from: .now)
+        let tag = isPostStart ? "post3" : "pre5"
+        let id = "\(Self.attendanceIdPrefix)now.\(tag).\(stableHash("\(dayKey)|\(course.id)"))"
+        let loc = course.room.trimmingCharacters(in: .whitespacesAndNewlines)
+        let locSuffix = loc.isEmpty ? "" : " · \(loc)"
+
+        let content = UNMutableNotificationContent()
+        content.title = isPostStart ? "开课未考勤提醒 · \(course.name)" : "课前考勤提醒 · \(course.name)"
+        content.body = isPostStart
+            ? "已开课 3 分钟仍未检测到考勤记录，请尽快打卡\(locSuffix)"
+            : "距上课不足 5 分钟，尚未检测到考勤打卡\(locSuffix)"
+        content.sound = .default
+        let req = UNNotificationRequest(
+            identifier: id,
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        )
+        try? await center.add(req)
     }
 
     private func buildCandidates(
@@ -524,6 +658,33 @@ private struct CampusReminderSettingsContent: View {
                 .onChange(of: reminders.settings) { _, _ in
                     store.resyncRemindersIfEnabled()
                 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(isOn: Binding(
+                        get: { reminders.settings.attendanceCheckInEnabled },
+                        set: { enabled in
+                            Task {
+                                if enabled {
+                                    _ = await reminders.requestAuthorizationIfNeeded()
+                                }
+                                reminders.settings.attendanceCheckInEnabled = enabled
+                                await store.syncTodayAttendanceAndAlerts(force: false)
+                            }
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("课堂未考勤提醒")
+                                .font(.headline)
+                                .foregroundStyle(Color.campusInk)
+                            Text("课前 5 分钟与开课 3 分钟未检测到打卡时弹窗提醒；已打卡自动取消")
+                                .font(.caption)
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                    }
+                    .tint(Color.campusOrange)
+                }
+                .padding(16)
+                .campusCard()
 
                 HStack(spacing: 12) {
                     Button {

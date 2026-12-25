@@ -30,6 +30,11 @@ final class CampusLiveActivityStore: ObservableObject {
     @Published private(set) var activeLibraryStatus: String?
     @Published var statusMessage: String?
 
+    var onAgendaDidExpire: (() -> Void)?
+    private var agendaAutoEndTask: Task<Void, Never>?
+    private var focusAutoEndTask: Task<Void, Never>?
+    private var isPruningExpired = false
+
     init() {
         autoSyncAgenda = UserDefaults.standard.object(forKey: Self.autoAgendaKey) as? Bool ?? false
         autoSyncFocus = UserDefaults.standard.object(forKey: Self.autoFocusKey) as? Bool ?? true
@@ -43,24 +48,116 @@ final class CampusLiveActivityStore: ObservableObject {
             + Activity<CampusLibraryActivityAttributes>.activities.count
     }
 
+    static func pruneExpiredActivitiesGlobal(now: Date = .now) async {
+        for activity in Activity<CampusAgendaActivityAttributes>.activities {
+            if now >= activity.content.state.endDate {
+                var finishedState = activity.content.state
+                finishedState.phase = "finished"
+                await activity.end(ActivityContent(state: finishedState, staleDate: nil), dismissalPolicy: .immediate)
+            }
+        }
+        for activity in Activity<CampusFocusActivityAttributes>.activities {
+            if !activity.content.state.isPaused && now >= activity.content.state.endDate {
+                await activity.end(ActivityContent(state: activity.content.state, staleDate: nil), dismissalPolicy: .immediate)
+            }
+        }
+    }
+
+    func pruneExpiredActivities(now: Date = .now) async {
+        guard !isPruningExpired else { return }
+        isPruningExpired = true
+        defer { isPruningExpired = false }
+        await Self.pruneExpiredActivitiesGlobal(now: now)
+        refreshState()
+    }
+
     func refreshState() {
+        let now = Date()
         areActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
-        if let agenda = Activity<CampusAgendaActivityAttributes>.activities.first {
+        let hasExpiredAgenda = Activity<CampusAgendaActivityAttributes>.activities.contains {
+            now >= $0.content.state.endDate
+        }
+        let hasExpiredFocus = Activity<CampusFocusActivityAttributes>.activities.contains {
+            !$0.content.state.isPaused && now >= $0.content.state.endDate
+        }
+        if (hasExpiredAgenda || hasExpiredFocus) && !isPruningExpired {
+            Task { @MainActor [weak self] in
+                await self?.pruneExpiredActivities()
+            }
+        }
+
+        if let agenda = Activity<CampusAgendaActivityAttributes>.activities.first(where: { now < $0.content.state.endDate }) {
             activeAgendaTitle = agenda.attributes.title
             activeAgendaLocation = agenda.attributes.location
             activeAgendaKind = agenda.attributes.kind
+            if agendaAutoEndTask == nil {
+                scheduleAgendaAutoEnd(at: agenda.content.state.endDate)
+            }
         } else {
             activeAgendaTitle = nil
             activeAgendaLocation = nil
             activeAgendaKind = nil
         }
-        activeFocusTitle = Activity<CampusFocusActivityAttributes>.activities.first?.attributes.sessionTitle
+
+        if let focus = Activity<CampusFocusActivityAttributes>.activities.first(where: {
+            $0.content.state.isPaused || now < $0.content.state.endDate
+        }) {
+            activeFocusTitle = focus.attributes.sessionTitle
+            if !focus.content.state.isPaused && focusAutoEndTask == nil {
+                scheduleFocusAutoEnd(at: focus.content.state.endDate, isPaused: false)
+            }
+        } else {
+            activeFocusTitle = nil
+        }
+
         if let lib = Activity<CampusLibraryActivityAttributes>.activities.first {
             activeLibrarySeat = lib.attributes.seatId
             activeLibraryStatus = lib.content.state.statusText
         } else {
             activeLibrarySeat = nil
             activeLibraryStatus = nil
+        }
+    }
+
+    private func scheduleAgendaAutoEnd(at endDate: Date) {
+        agendaAutoEndTask?.cancel()
+        let deadline = endDate.addingTimeInterval(1.5)
+        agendaAutoEndTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                let chunk = min(remaining, 3600.0)
+                try? await Task.sleep(nanoseconds: UInt64(chunk * 1_000_000_000))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.agendaAutoEndTask = nil
+            await self.handleAgendaExpired()
+        }
+    }
+
+    private func handleAgendaExpired() async {
+        await Self.pruneExpiredActivitiesGlobal()
+        refreshState()
+        if autoSyncAgenda, let onAgendaDidExpire {
+            onAgendaDidExpire()
+        }
+    }
+
+    private func scheduleFocusAutoEnd(at endDate: Date, isPaused: Bool) {
+        focusAutoEndTask?.cancel()
+        focusAutoEndTask = nil
+        guard !isPaused else { return }
+        let deadline = endDate.addingTimeInterval(2.0)
+        focusAutoEndTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                let chunk = min(remaining, 3600.0)
+                try? await Task.sleep(nanoseconds: UInt64(chunk * 1_000_000_000))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.focusAutoEndTask = nil
+            await self.endFocusActivities()
         }
     }
 
@@ -181,6 +278,7 @@ final class CampusLiveActivityStore: ObservableObject {
             for extra in existing.dropFirst() {
                 await extra.end(content, dismissalPolicy: .immediate)
             }
+            scheduleAgendaAutoEnd(at: state.endDate)
             refreshState()
             statusMessage = "已更新灵动岛日程：\(attrs.title)"
             return
@@ -190,6 +288,7 @@ final class CampusLiveActivityStore: ObservableObject {
         }
         do {
             _ = try Activity.request(attributes: attrs, content: content, pushType: nil)
+            scheduleAgendaAutoEnd(at: state.endDate)
             refreshState()
             statusMessage = "已固定到灵动岛：\(attrs.title)"
         } catch {
@@ -198,6 +297,8 @@ final class CampusLiveActivityStore: ObservableObject {
     }
 
     func endAgendaActivities() async {
+        agendaAutoEndTask?.cancel()
+        agendaAutoEndTask = nil
         for activity in Activity<CampusAgendaActivityAttributes>.activities {
             var finalState = activity.content.state
             finalState.phase = "finished"
@@ -239,6 +340,7 @@ final class CampusLiveActivityStore: ObservableObject {
             for extra in existing.dropFirst() {
                 await extra.end(content, dismissalPolicy: .immediate)
             }
+            scheduleFocusAutoEnd(at: safeEnd, isPaused: isPaused)
             refreshState()
             return
         }
@@ -247,6 +349,7 @@ final class CampusLiveActivityStore: ObservableObject {
         }
         do {
             _ = try Activity.request(attributes: attrs, content: content, pushType: nil)
+            scheduleFocusAutoEnd(at: safeEnd, isPaused: isPaused)
             refreshState()
         } catch {
             statusMessage = "启动专注灵动岛失败：\(error.localizedDescription)"
@@ -254,6 +357,8 @@ final class CampusLiveActivityStore: ObservableObject {
     }
 
     func endFocusActivities() async {
+        focusAutoEndTask?.cancel()
+        focusAutoEndTask = nil
         for activity in Activity<CampusFocusActivityAttributes>.activities {
             await activity.end(ActivityContent(state: activity.content.state, staleDate: nil), dismissalPolicy: .immediate)
         }
@@ -546,7 +651,7 @@ private struct CampusDynamicIslandContent: View {
                     .buttonStyle(.plain)
                 }
 
-                Text("支持 iPhone 14 Pro 及以上机型的灵动岛，其他运行 iOS 17+ 的设备将在锁屏界面以实时活动卡片展示。点击灵动岛可一键直达对应模块。")
+                Text("日程结束时会自动撤除：前台到点立即结束（开启自动同步时自动衔接下一项）；若应用在后台，系统到达结束时刻会自动将灵动岛切换为「已结束」，下次打开应用或后台刷新时立即清除。由于 iOS 限制，无推送服务器时系统无法在完全休眠状态下强制移除实时活动卡片。")
                     .font(.caption2)
                     .foregroundStyle(Color.campusMuted)
                     .frame(maxWidth: .infinity, alignment: .center)

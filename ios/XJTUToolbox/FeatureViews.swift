@@ -520,7 +520,9 @@ private struct CampusCardContentView: View {
                         SummaryTile(
                             title: "\(card.selectedRange.label)充值",
                             value: String(format: "¥%.2f", card.totalIncome),
-                            caption: "共 \(card.transactions.filter { $0.amount > 0 }.count) 笔入账",
+                            caption: card.isLoadingAllPages
+                                ? "正在补全 \(card.transactions.count)/\(card.totalCount) 条…"
+                                : "共 \(card.transactions.filter { $0.amount > 0 }.count) 笔入账",
                             icon: "arrow.down.left.circle.fill",
                             color: Color.campusGreen
                         )
@@ -567,10 +569,12 @@ private struct CampusCardContentView: View {
                 HStack {
                     SectionTitle(
                         title: "交易流水",
-                        subtitle: card.totalCount > 0 ? "共 \(card.totalCount) 条记录" : "消费与充值明细"
+                        subtitle: card.isLoadingAllPages
+                            ? "正在补全 \(card.transactions.count)/\(card.totalCount) 条记录…"
+                            : (card.totalCount > 0 ? "共 \(card.totalCount) 条记录（已加载 \(card.transactions.count)）" : "消费与充值明细")
                     )
                     Spacer()
-                    if card.isLoading {
+                    if card.isLoading || card.isLoadingAllPages {
                         ProgressView().controlSize(.small)
                     } else {
                         Button {
@@ -682,7 +686,7 @@ private struct CampusCardContentView: View {
             await card.refresh()
         }
         .task {
-            if store.isAuthenticated && (card.cardInfo == nil || card.transactions.isEmpty) {
+            if store.isAuthenticated {
                 await card.refresh()
             }
         }

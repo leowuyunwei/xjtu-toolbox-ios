@@ -2245,6 +2245,17 @@ private struct SimpleSharedWebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
+        private static let intranetOnlyHosts: Set<String> = [
+            "hello.xjtu.edu.cn",
+            "kq.xjtu.edu.cn",
+            "bk-kq.xjtu.edu.cn",
+            "yjs-kq.xjtu.edu.cn",
+            "jiaocai.lib.xjtu.edu.cn",
+            "jiaocai1.lib.xjtu.edu.cn",
+            "rg.lib.xjtu.edu.cn",
+            "202.117.17.144"
+        ]
+
         var parent: SimpleSharedWebView
         var lastHandledTrigger = 0
         private var didFallbackToWebVPN = false
@@ -2288,16 +2299,26 @@ private struct SimpleSharedWebView: UIViewRepresentable {
         }
 
         func loadWithPersistedCookies(url: URL, on webView: WKWebView) {
-            if WebVPNCodec.isWebVpnURL(url.absoluteString) && !didWarmGateway {
+            let targetURL: URL
+            if let host = url.host?.lowercased(),
+               Self.intranetOnlyHosts.contains(host),
+               !WebVPNCodec.isWebVpnURL(url.absoluteString),
+               let vpnURL = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
+                targetURL = vpnURL
+                didFallbackToWebVPN = true
+            } else {
+                targetURL = url
+            }
+            if WebVPNCodec.isWebVpnURL(targetURL.absoluteString) && !didWarmGateway {
                 didWarmGateway = true
                 Task { @MainActor [weak self, weak webView] in
                     _ = await CasAuthClient.ensureWebVpnGatewaySession(allowWebKit: true)
                     guard let self, let webView else { return }
-                    self.injectPersistedCookiesAndLoad(url: url, on: webView)
+                    self.injectPersistedCookiesAndLoad(url: targetURL, on: webView)
                 }
                 return
             }
-            injectPersistedCookiesAndLoad(url: url, on: webView)
+            injectPersistedCookiesAndLoad(url: targetURL, on: webView)
         }
 
         private func injectPersistedCookiesAndLoad(url: URL, on webView: WKWebView) {

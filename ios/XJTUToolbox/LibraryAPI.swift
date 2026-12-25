@@ -156,24 +156,16 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     private static let baseURL = LibraryPages.baseURL
     private static let seatHome = "\(LibraryPages.baseURL)/seat/"
 
-    private(set) var activeTransport: LibraryTransport = .direct
-    var accessPreference: LibraryAccessPreference = .auto {
+    private(set) var activeTransport: LibraryTransport = .webvpn
+    var accessPreference: LibraryAccessPreference = .webvpn {
         didSet {
+            activeTransport = .webvpn
+            autoFallbackToWebVPN = true
             guard oldValue != accessPreference else { return }
             resetNavigationState()
-            switch accessPreference {
-            case .direct:
-                autoFallbackToWebVPN = false
-                activeTransport = .direct
-            case .webvpn:
-                activeTransport = .webvpn
-            case .auto:
-                autoFallbackToWebVPN = false
-                activeTransport = .direct
-            }
         }
     }
-    private var autoFallbackToWebVPN = false
+    private var autoFallbackToWebVPN = true
 
     private var pageWaiters: [CheckedContinuation<Void, Error>] = []
     private var isNavigating = false
@@ -210,10 +202,8 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     }
 
     func invalidateSession(resetNetworkProbe: Bool = false) {
-        if resetNetworkProbe, accessPreference == .auto {
-            autoFallbackToWebVPN = false
-            activeTransport = .direct
-        }
+        activeTransport = .webvpn
+        autoFallbackToWebVPN = true
         resetNavigationState()
     }
 
@@ -271,27 +261,20 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     }
 
     func ensureLibraryPage(forceReload: Bool = false) async throws {
-        if accessPreference == .direct {
-            activeTransport = .direct
-        } else if accessPreference == .webvpn {
-            activeTransport = .webvpn
-        } else {
-            activeTransport = autoFallbackToWebVPN ? .webvpn : .direct
-        }
+        activeTransport = .webvpn
+        autoFallbackToWebVPN = true
 
         if !forceReload, isWebViewReadyForCurrentTransport() {
             return
         }
 
         await restoreVaultCookiesToWebKit()
-        if activeTransport == .webvpn {
-            let vpnReady = await CasAuthClient.ensureWebVpnServiceSession(
-                entryURL: URL(string: Self.seatHome)!,
-                allowWebKit: true
-            )
-            if vpnReady {
-                await restoreVaultCookiesToWebKit()
-            }
+        let vpnReady = await CasAuthClient.ensureWebVpnServiceSession(
+            entryURL: URL(string: Self.seatHome)!,
+            allowWebKit: true
+        )
+        if vpnReady {
+            await restoreVaultCookiesToWebKit()
         }
 
         try await withCheckedThrowingContinuation { continuation in
@@ -326,22 +309,9 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
 
     private func loadCurrentTransportEntry() {
         directProbeTimeoutTask?.cancel()
-        let isAutoDirectProbe = (accessPreference == .auto && activeTransport == .direct)
-        let timeout: TimeInterval = isAutoDirectProbe ? 4.5 : 18.0
-        let request = URLRequest(url: entryURL(for: activeTransport), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        directProbeTimeoutTask = nil
+        let request = URLRequest(url: entryURL(for: .webvpn), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18.0)
         webView.load(request)
-
-        if isAutoDirectProbe {
-            directProbeTimeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard let self, !Task.isCancelled, self.isNavigating, self.activeTransport == .direct, self.accessPreference == .auto else { return }
-                // Only fall over if still trying to reach rg.lib.xjtu.edu.cn (not already on login.xjtu.edu.cn).
-                if self.webView.url == nil || self.webView.url?.host?.lowercased() == "rg.lib.xjtu.edu.cn" {
-                    self.webView.stopLoading()
-                    self.switchToWebVPNFallbackAndLoad()
-                }
-            }
-        }
     }
 
     private func switchToWebVPNFallbackAndLoad() {
@@ -501,14 +471,6 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         directProbeTimeoutTask?.cancel()
         directProbeTimeoutTask = nil
 
-        if activeTransport == .direct, accessPreference == .auto {
-            switchToWebVPNFallbackAndLoad()
-            return
-        }
-        if activeTransport == .direct, accessPreference == .direct {
-            finishNavigation(.failure(CampusAPIError.service("无法直连图书馆系统（仅校园网可达），请连接校园网或切换为自动/WebVPN 模式。")))
-            return
-        }
         finishNavigation(.failure(CampusAPIError.service("连接图书馆系统失败：\(error.localizedDescription)")))
     }
 
@@ -1235,11 +1197,11 @@ final class LibraryStore: ObservableObject {
         self.campus = savedCampus
         self.selectedFloorCode = savedCampus.floorCodes.first ?? "xingqing2floor"
         self.viewMode = LibraryViewMode(rawValue: UserDefaults.standard.string(forKey: Self.keyViewMode) ?? "") ?? .plan
-        let savedPref = LibraryAccessPreference(rawValue: UserDefaults.standard.string(forKey: Self.keyAccessPref) ?? "") ?? .auto
-        self.accessPreference = savedPref
+        self.accessPreference = .webvpn
+        defaults.set(LibraryAccessPreference.webvpn.rawValue, forKey: Self.keyAccessPref)
         self.favorites = Set(UserDefaults.standard.stringArray(forKey: Self.keyFavorites) ?? [])
         self.showFirstUseHint = !UserDefaults.standard.bool(forKey: Self.keyHintSeen)
-        api.accessPreference = savedPref
+        api.accessPreference = .webvpn
     }
 
     var transportLabel: String { api.activeTransport.label }
@@ -1274,10 +1236,9 @@ final class LibraryStore: ObservableObject {
     }
 
     func setAccessPreference(_ pref: LibraryAccessPreference) {
-        guard pref != accessPreference else { return }
-        accessPreference = pref
-        defaults.set(pref.rawValue, forKey: Self.keyAccessPref)
-        api.accessPreference = pref
+        accessPreference = .webvpn
+        defaults.set(LibraryAccessPreference.webvpn.rawValue, forKey: Self.keyAccessPref)
+        api.accessPreference = .webvpn
         hasBootstrapped = false
         Task { await bootstrap(force: true) }
     }

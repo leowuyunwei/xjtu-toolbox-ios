@@ -119,7 +119,7 @@ final class CampusCardAPI {
 
     var onAttemptSilentCasRenewal: (() async -> Bool)?
 
-    private static let incomeMarkers = ["充值", "圈存", "退款", "补助", "recharge", "transfer-in", "refund", "subsidy"]
+    private static let incomeMarkers = ["充值", "圈存", "退款", "补助", "补贴", "领款", "转入", "退费", "recharge", "transfer-in", "refund", "subsidy"]
     private static let expenseMarkers = ["消费", "支出", "扣款", "consume", "expense", "transfer-out", "二维码支付", "qrcode-payment"]
     private static let foodKeywords = ["食", "餐", "食堂", "面", "饭", "粥", "菜", "吧台", "咖啡", "饮", "米线", "凉皮", "包子", "饺", "自选", "烧烤", "奶茶", "汉堡", "砂锅"]
     private static let marketKeywords = ["超市", "便利", "商店", "教育超市", "小卖部", "百货", "罗森", "711", "每一天"]
@@ -315,7 +315,7 @@ final class CampusCardAPI {
         )
     }
 
-    func fetchTransactions(startDate: String, endDate: String, page: Int, pageSize: Int = 30) async throws -> (total: Int, items: [CampusCardTransaction]) {
+    func fetchTransactions(startDate: String, endDate: String, page: Int, pageSize: Int = 50) async throws -> (total: Int, items: [CampusCardTransaction]) {
         var comps = URLComponents(string: "\(Self.baseURL)/berserker-search/search/personal/turnover")!
         comps.queryItems = [
             URLQueryItem(name: "size", value: String(pageSize)),
@@ -340,15 +340,17 @@ final class CampusCardAPI {
             let turnoverType = (strScalar(rec["turnoverType"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let resume = (strScalar(rec["resume"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let toMerchant = (strScalar(rec["toMerchant"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let merchant = toMerchant.isEmpty ? (resume.isEmpty ? turnoverType : resume) : toMerchant
+            let resumeMerchant = Self.merchantFromResume(resume)
+            let merchant = toMerchant.isEmpty ? (resumeMerchant.isEmpty ? turnoverType : resumeMerchant) : toMerchant
 
-            let typeFrom = strScalar(rec["typeFrom"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let typeFrom = typeFromScalar(rec["typeFrom"])
             let toAccount = int64Scalar(rec["toAccount"])
             let fromAccount = int64Scalar(rec["fromAccount"])
             let signedCents = Self.signedAmountCents(
                 rawCents: rawCents,
                 typeName: turnoverType,
                 icon: icon,
+                resume: resume,
                 typeFrom: typeFrom,
                 toAccount: toAccount,
                 fromAccount: fromAccount
@@ -511,10 +513,21 @@ final class CampusCardAPI {
         cookieJar.setCookies(SessionCookieVault.promoteSessionCookies(wkCookies))
     }
 
+    private static func merchantFromResume(_ resume: String) -> String {
+        let trimmed = resume.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let dash = trimmed.firstIndex(of: "-") {
+            let prefix = String(trimmed[..<dash]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty { return prefix }
+        }
+        return trimmed
+    }
+
     private static func signedAmountCents(
         rawCents: Double,
         typeName: String,
         icon: String,
+        resume: String,
         typeFrom: String?,
         toAccount: Int64?,
         fromAccount: Int64?
@@ -523,7 +536,7 @@ final class CampusCardAPI {
         if let tf = typeFrom, !tf.isEmpty {
             return tf == "1" ? abs(rawCents) : -abs(rawCents)
         }
-        let norm = "\(typeName) \(icon)".lowercased()
+        let norm = "\(typeName) \(icon) \(resume)".lowercased()
         if incomeMarkers.contains(where: { norm.contains($0.lowercased()) }) { return abs(rawCents) }
         if expenseMarkers.contains(where: { norm.contains($0.lowercased()) }) { return -abs(rawCents) }
         if let toAccount {
@@ -551,30 +564,58 @@ final class CampusCardAPI {
         }.joined(separator: "&")
     }
 
+    private func typeFromScalar(_ any: Any?) -> String? {
+        guard let any, !(any is NSNull) else { return nil }
+        if let s = any as? String {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            let dbl = n.doubleValue
+            let intVal = n.int64Value
+            if Double(intVal) != dbl { return nil }
+            return String(intVal)
+        }
+        return nil
+    }
+
     private func strScalar(_ any: Any?) -> String? {
         guard let any, !(any is NSNull) else { return nil }
         if let s = any as? String { return s }
-        if let n = any as? NSNumber { return n.stringValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.stringValue
+        }
         return nil
     }
 
     private func intScalar(_ any: Any?) -> Int? {
         guard let any, !(any is NSNull) else { return nil }
-        if let n = any as? NSNumber { return n.intValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.intValue
+        }
         if let s = any as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
     }
 
     private func int64Scalar(_ any: Any?) -> Int64? {
         guard let any, !(any is NSNull) else { return nil }
-        if let n = any as? NSNumber { return n.int64Value }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.int64Value
+        }
         if let s = any as? String { return Int64(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
     }
 
     private func dblScalar(_ any: Any?) -> Double? {
         guard let any, !(any is NSNull) else { return nil }
-        if let n = any as? NSNumber { return n.doubleValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.doubleValue
+        }
         if let s = any as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
     }
@@ -600,7 +641,7 @@ final class CampusCardStore: ObservableObject {
     }
 
     private var currentPage = 1
-    private let pageSize = 30
+    private let pageSize = 50
     private var refreshGeneration = 0
     private static let infoCacheKey = "campus.card.info.v1"
     private static let txCacheKey = "campus.card.tx.v1"
@@ -656,6 +697,7 @@ final class CampusCardStore: ObservableObject {
         defer {
             if gen == refreshGeneration {
                 isLoading = false
+                isLoadingAllPages = false
             }
         }
 
@@ -676,13 +718,48 @@ final class CampusCardStore: ObservableObject {
             if let td = try? JSONEncoder().encode(res.items) {
                 UserDefaults.standard.set(td, forKey: Self.txCacheKey)
             }
+            isLoading = false
+
+            // Auto-fetch remaining pages for the selected range so earlier recharges are not truncated.
+            let maxAutoPages = 12
+            if transactions.count < totalCount {
+                isLoadingAllPages = true
+                loadedAllPagesProgress = transactions.count
+                var existingIds = Set(transactions.map(\.id))
+                var pagesLoaded = 1
+                while pagesLoaded < maxAutoPages && transactions.count < totalCount {
+                    let nextPage = currentPage + 1
+                    let pageRes = try await api.fetchTransactions(startDate: start, endDate: end, page: nextPage, pageSize: pageSize)
+                    guard gen == refreshGeneration, !Task.isCancelled else { return }
+                    currentPage = nextPage
+                    totalCount = pageRes.total
+                    pagesLoaded += 1
+                    if pageRes.items.isEmpty { break }
+                    var added = 0
+                    for item in pageRes.items where !existingIds.contains(item.id) {
+                        existingIds.insert(item.id)
+                        transactions.append(item)
+                        added += 1
+                    }
+                    loadedAllPagesProgress = transactions.count
+                    if added == 0 && pageRes.items.count < pageSize { break }
+                }
+                if gen == refreshGeneration, let td = try? JSONEncoder().encode(transactions) {
+                    UserDefaults.standard.set(td, forKey: Self.txCacheKey)
+                }
+                if gen == refreshGeneration {
+                    isLoadingAllPages = false
+                }
+            }
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             guard gen == refreshGeneration else { return }
+            isLoadingAllPages = false
             errorMessage = "请先登录统一身份认证以同步校园卡实时数据。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
             guard gen == refreshGeneration else { return }
+            isLoadingAllPages = false
             errorMessage = error.localizedDescription
         }
     }

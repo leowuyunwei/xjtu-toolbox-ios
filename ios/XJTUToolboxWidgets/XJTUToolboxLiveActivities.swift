@@ -73,11 +73,14 @@ struct CampusAgendaLiveActivity: Widget {
                 .activityBackgroundTint(LiveIslandPalette.surface.opacity(0.94))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
+            let now = Date()
+            let isFinished = context.state.phase == "finished" || context.isStale || now >= context.state.endDate
+            let effectivePhase = isFinished ? "finished" : (now >= context.state.startDate ? "ongoing" : context.state.phase)
             let accent = LiveIslandPalette.accent(for: context.attributes.accentKey)
             let icon = LiveIslandPalette.agendaIcon(for: context.attributes.kind)
-            let badge = LiveIslandPalette.agendaBadge(kind: context.attributes.kind, phase: context.state.phase)
-            let targetDate = context.state.phase == "ongoing" ? context.state.endDate : context.state.startDate
-            let countdownRange = LiveIslandPalette.safeRange(start: Date(), end: targetDate)
+            let badge = LiveIslandPalette.agendaBadge(kind: context.attributes.kind, phase: effectivePhase)
+            let targetDate = effectivePhase == "ongoing" ? context.state.endDate : context.state.startDate
+            let countdownRange = LiveIslandPalette.safeRange(start: now, end: targetDate)
             let sessionRange = LiveIslandPalette.safeRange(start: context.state.startDate, end: context.state.endDate)
 
             return DynamicIsland {
@@ -85,17 +88,17 @@ struct CampusAgendaLiveActivity: Widget {
                     HStack(spacing: 6) {
                         Image(systemName: icon)
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(accent)
+                            .foregroundStyle(isFinished ? .secondary : accent)
                         Text(badge)
                             .font(.caption2.weight(.bold))
-                            .foregroundStyle(accent)
+                            .foregroundStyle(isFinished ? .secondary : accent)
                             .lineLimit(1)
                     }
                     .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Group {
-                        if context.state.phase == "finished" {
+                        if effectivePhase == "finished" {
                             Text("已结束")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(.secondary)
@@ -129,7 +132,7 @@ struct CampusAgendaLiveActivity: Widget {
                                     .lineLimit(1)
                             }
                         }
-                        if context.state.phase == "ongoing" {
+                        if effectivePhase == "ongoing" {
                             ProgressView(timerInterval: sessionRange, countsDown: false) {
                                 EmptyView()
                             } currentValueLabel: {
@@ -150,7 +153,7 @@ struct CampusAgendaLiveActivity: Widget {
                 HStack(spacing: 4) {
                     Image(systemName: icon)
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(accent)
+                        .foregroundStyle(isFinished ? .secondary : accent)
                     Text(LiveIslandPalette.shortLocation(
                         context.attributes.location,
                         fallback: context.attributes.kind == "exam" ? "考试" : "日程"
@@ -161,7 +164,7 @@ struct CampusAgendaLiveActivity: Widget {
                 }
             } compactTrailing: {
                 Group {
-                    if context.state.phase == "finished" {
+                    if effectivePhase == "finished" {
                         Text("结束")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.secondary)
@@ -176,19 +179,22 @@ struct CampusAgendaLiveActivity: Widget {
             } minimal: {
                 Image(systemName: icon)
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(accent)
+                    .foregroundStyle(isFinished ? .secondary : accent)
             }
             .widgetURL(URL(string: "xjtu-toolbox://agenda"))
-            .keylineTint(accent)
+            .keylineTint(isFinished ? .secondary : accent)
         }
     }
 
     private func agendaLockScreenView(context: ActivityViewContext<CampusAgendaActivityAttributes>) -> some View {
+        let now = Date()
+        let isFinished = context.state.phase == "finished" || context.isStale || now >= context.state.endDate
+        let effectivePhase = isFinished ? "finished" : (now >= context.state.startDate ? "ongoing" : context.state.phase)
         let accent = LiveIslandPalette.accent(for: context.attributes.accentKey)
         let icon = LiveIslandPalette.agendaIcon(for: context.attributes.kind)
-        let badge = LiveIslandPalette.agendaBadge(kind: context.attributes.kind, phase: context.state.phase)
-        let targetDate = context.state.phase == "ongoing" ? context.state.endDate : context.state.startDate
-        let countdownRange = LiveIslandPalette.safeRange(start: Date(), end: targetDate)
+        let badge = LiveIslandPalette.agendaBadge(kind: context.attributes.kind, phase: effectivePhase)
+        let targetDate = effectivePhase == "ongoing" ? context.state.endDate : context.state.startDate
+        let countdownRange = LiveIslandPalette.safeRange(start: now, end: targetDate)
         let sessionRange = LiveIslandPalette.safeRange(start: context.state.startDate, end: context.state.endDate)
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -197,12 +203,12 @@ struct CampusAgendaLiveActivity: Widget {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
-                    .background(accent, in: RoundedRectangle(cornerRadius: 10))
+                    .background(isFinished ? Color.secondary.opacity(0.6) : accent, in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(badge)
                             .font(.caption2.weight(.bold))
-                            .foregroundStyle(accent)
+                            .foregroundStyle(isFinished ? .secondary : accent)
                         if !context.attributes.detailLine.isEmpty {
                             Text(context.attributes.detailLine)
                                 .font(.caption2)
@@ -217,12 +223,12 @@ struct CampusAgendaLiveActivity: Widget {
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
-                    if context.state.phase == "finished" {
+                    if effectivePhase == "finished" {
                         Text("已结束")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.white.opacity(0.75))
                     } else {
-                        Text(context.state.phase == "ongoing" ? "距结束" : "距开始")
+                        Text(effectivePhase == "ongoing" ? "距结束" : "距开始")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.65))
                         Text(timerInterval: countdownRange, countsDown: true)
@@ -233,7 +239,7 @@ struct CampusAgendaLiveActivity: Widget {
                 }
             }
 
-            if context.state.phase == "ongoing" {
+            if effectivePhase == "ongoing" {
                 ProgressView(timerInterval: sessionRange, countsDown: false) {
                     EmptyView()
                 } currentValueLabel: {
@@ -272,14 +278,16 @@ struct CampusFocusLiveActivity: Widget {
                 .activityBackgroundTint(LiveIslandPalette.surface.opacity(0.94))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
+            let isFinished = !context.state.isPaused && (context.isStale || Date() >= context.state.endDate)
             let range = LiveIslandPalette.safeRange(start: context.state.startDate, end: context.state.endDate)
             let icon = context.state.soundIcon.isEmpty ? "cloud.rain.fill" : context.state.soundIcon
+            let accent = isFinished ? LiveIslandPalette.green : (context.state.isPaused ? LiveIslandPalette.orange : LiveIslandPalette.teal)
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
                         Image(systemName: icon)
-                            .foregroundStyle(LiveIslandPalette.teal)
+                            .foregroundStyle(accent)
                         Text(context.state.soundLabel)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
@@ -289,7 +297,11 @@ struct CampusFocusLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Group {
-                        if context.state.isPaused {
+                        if isFinished {
+                            Text("已完成")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(LiveIslandPalette.green)
+                        } else if context.state.isPaused {
                             Text(LiveIslandPalette.mmss(context.state.remainingSecondsWhenPaused))
                                 .font(.title3.weight(.bold).monospacedDigit())
                                 .foregroundStyle(LiveIslandPalette.orange)
@@ -311,11 +323,14 @@ struct CampusFocusLiveActivity: Widget {
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                             Spacer()
-                            Text(context.state.isPaused ? "已暂停" : "专注中")
+                            Text(isFinished ? "已完成" : (context.state.isPaused ? "已暂停" : "专注中"))
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(context.state.isPaused ? LiveIslandPalette.orange : LiveIslandPalette.teal)
+                                .foregroundStyle(accent)
                         }
-                        if context.state.isPaused {
+                        if isFinished {
+                            ProgressView(value: 1.0, total: 1.0)
+                                .tint(LiveIslandPalette.green)
+                        } else if context.state.isPaused {
                             let done = max(0, context.attributes.totalSeconds - context.state.remainingSecondsWhenPaused)
                             ProgressView(value: Double(done), total: Double(max(1, context.attributes.totalSeconds)))
                                 .tint(LiveIslandPalette.orange)
@@ -333,10 +348,14 @@ struct CampusFocusLiveActivity: Widget {
             } compactLeading: {
                 Image(systemName: icon)
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(context.state.isPaused ? LiveIslandPalette.orange : LiveIslandPalette.teal)
+                    .foregroundStyle(accent)
             } compactTrailing: {
                 Group {
-                    if context.state.isPaused {
+                    if isFinished {
+                        Text("完成")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(LiveIslandPalette.green)
+                    } else if context.state.isPaused {
                         Text(LiveIslandPalette.mmss(context.state.remainingSecondsWhenPaused))
                             .font(.caption2.weight(.bold).monospacedDigit())
                             .foregroundStyle(LiveIslandPalette.orange)
@@ -351,17 +370,18 @@ struct CampusFocusLiveActivity: Widget {
             } minimal: {
                 Image(systemName: icon)
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(context.state.isPaused ? LiveIslandPalette.orange : LiveIslandPalette.teal)
+                    .foregroundStyle(accent)
             }
             .widgetURL(URL(string: "xjtu-toolbox://focus"))
-            .keylineTint(context.state.isPaused ? LiveIslandPalette.orange : LiveIslandPalette.teal)
+            .keylineTint(accent)
         }
     }
 
     private func focusLockScreenView(context: ActivityViewContext<CampusFocusActivityAttributes>) -> some View {
+        let isFinished = !context.state.isPaused && (context.isStale || Date() >= context.state.endDate)
         let range = LiveIslandPalette.safeRange(start: context.state.startDate, end: context.state.endDate)
         let icon = context.state.soundIcon.isEmpty ? "cloud.rain.fill" : context.state.soundIcon
-        let accent = context.state.isPaused ? LiveIslandPalette.orange : LiveIslandPalette.teal
+        let accent = isFinished ? LiveIslandPalette.green : (context.state.isPaused ? LiveIslandPalette.orange : LiveIslandPalette.teal)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
@@ -375,12 +395,16 @@ struct CampusFocusLiveActivity: Widget {
                         .font(.headline.weight(.bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text("\(context.state.soundLabel) · \(context.state.isPaused ? "已暂停" : "白噪音陪伴中")")
+                    Text("\(context.state.soundLabel) · \(isFinished ? "计时已完成" : (context.state.isPaused ? "已暂停" : "白噪音陪伴中"))")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.75))
                 }
                 Spacer(minLength: 8)
-                if context.state.isPaused {
+                if isFinished {
+                    Text("已完成")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(accent)
+                } else if context.state.isPaused {
                     Text(LiveIslandPalette.mmss(context.state.remainingSecondsWhenPaused))
                         .font(.title2.weight(.bold).monospacedDigit())
                         .foregroundStyle(accent)
@@ -391,7 +415,10 @@ struct CampusFocusLiveActivity: Widget {
                         .multilineTextAlignment(.trailing)
                 }
             }
-            if context.state.isPaused {
+            if isFinished {
+                ProgressView(value: 1.0, total: 1.0)
+                    .tint(accent)
+            } else if context.state.isPaused {
                 let done = max(0, context.attributes.totalSeconds - context.state.remainingSecondsWhenPaused)
                 ProgressView(value: Double(done), total: Double(max(1, context.attributes.totalSeconds)))
                     .tint(accent)

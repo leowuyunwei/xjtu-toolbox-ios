@@ -1,6 +1,8 @@
+import CoreLocation
 import Foundation
 import MapKit
 import SwiftUI
+import UIKit
 
 // MARK: - Offline 4-Campus Map Models (OSM © OpenStreetMap contributors, ODbL 1.0)
 
@@ -185,10 +187,62 @@ enum CampusMaps {
     }
 
     static func distanceMeters(_ a: CampusPlace, _ b: CampusPlace) -> Double {
-        let dLat = (a.lat - b.lat) * 111_320.0
-        let avgLatRad = (a.lat + b.lat) / 2.0 * Double.pi / 180.0
-        let dLon = (a.lon - b.lon) * 111_320.0 * cos(avgLatRad)
+        distanceMeters(lat1: a.lat, lon1: a.lon, lat2: b.lat, lon2: b.lon)
+    }
+
+    static func distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double) -> Double {
+        let dLat = (lat1 - lat2) * 111_320.0
+        let avgLatRad = (lat1 + lat2) / 2.0 * Double.pi / 180.0
+        let dLon = (lon1 - lon2) * 111_320.0 * cos(avgLatRad)
         return sqrt(dLat * dLat + dLon * dLon)
+    }
+
+    struct CampusLocationMatch: Equatable {
+        let campus: String
+        let nearestPlace: CampusPlace?
+        let distanceMeters: Double
+    }
+
+    static func locate(lat: Double, lon: Double, pad: Double = 0.003) -> CampusLocationMatch? {
+        for region in all {
+            if lat >= region.minLat - pad && lat <= region.maxLat + pad
+                && lon >= region.minLon - pad && lon <= region.maxLon + pad {
+                let preferredKinds: Set<CampusPlaceKind> = [.building, .library, .canteen, .dorm, .gate]
+                let candidates = region.places.filter { preferredKinds.contains($0.kind) }
+                let pool = candidates.isEmpty ? region.places : candidates
+                var best: (place: CampusPlace, dist: Double)?
+                for place in pool {
+                    let dist = distanceMeters(lat1: lat, lon1: lon, lat2: place.lat, lon2: place.lon)
+                    if let cur = best {
+                        if dist < cur.dist { best = (place, dist) }
+                    } else {
+                        best = (place, dist)
+                    }
+                }
+                return CampusLocationMatch(
+                    campus: region.campus,
+                    nearestPlace: best?.place,
+                    distanceMeters: best?.dist ?? 0
+                )
+            }
+        }
+        return nil
+    }
+
+    static func nearestCampusDistance(lat: Double, lon: Double) -> (campus: String, distanceMeters: Double)? {
+        var best: (campus: String, dist: Double)?
+        for region in all {
+            let midLat = (region.minLat + region.maxLat) / 2.0
+            let midLon = (region.minLon + region.maxLon) / 2.0
+            let dist = distanceMeters(lat1: lat, lon1: lon, lat2: midLat, lon2: midLon)
+            if let cur = best {
+                if dist < cur.dist { best = (region.campus, dist) }
+            } else {
+                best = (region.campus, dist)
+            }
+        }
+        guard let best else { return nil }
+        return (best.campus, best.dist)
     }
 
     static func walkMinutes(_ a: CampusPlace, _ b: CampusPlace) -> Int {
@@ -597,21 +651,306 @@ private enum CampusGeometryStore {
     }
 }
 
+// MARK: - CoreLocation Manager (WGS-84 matches OSM directly)
+
+@MainActor
+final class CampusLocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var authorizationStatus: CLAuthorizationStatus
+    @Published private(set) var currentCoordinate: CLLocationCoordinate2D?
+    @Published private(set) var horizontalAccuracy: CLLocationAccuracy?
+    @Published private(set) var campusMatch: CampusMaps.CampusLocationMatch?
+    @Published private(set) var nearestCampusHint: (campus: String, distanceMeters: Double)?
+    @Published private(set) var isLocating = false
+    @Published private(set) var errorMessage: String?
+
+    private let manager = CLLocationManager()
+    private var pendingLocateAfterAuth = false
+    private var timeoutTask: Task<Void, Never>?
+
+    var isOutsideCampus: Bool {
+        currentCoordinate != nil && campusMatch == nil
+    }
+
+    override init() {
+        self.authorizationStatus = manager.authorizationStatus
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+    }
+
+    func requestLocation() {
+        errorMessage = nil
+        let status = manager.authorizationStatus
+        authorizationStatus = status
+        switch status {
+        case .notDetermined:
+            pendingLocateAfterAuth = true
+            isLocating = true
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            beginUpdating()
+        case .denied, .restricted:
+            isLocating = false
+            pendingLocateAfterAuth = false
+            errorMessage = "定位权限未开启"
+        @unknown default:
+            isLocating = false
+        }
+    }
+
+    func stopUpdating() {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        manager.stopUpdatingLocation()
+        isLocating = false
+        pendingLocateAfterAuth = false
+    }
+
+    private func beginUpdating() {
+        timeoutTask?.cancel()
+        isLocating = true
+        pendingLocateAfterAuth = false
+        manager.startUpdatingLocation()
+        timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.manager.stopUpdatingLocation()
+            self.isLocating = false
+            if self.currentCoordinate == nil {
+                self.errorMessage = "暂未获取到定位信号，可移步室外重试"
+            }
+        }
+    }
+
+    private func applyLocation(_ location: CLLocation) {
+        let coord = location.coordinate
+        currentCoordinate = coord
+        horizontalAccuracy = location.horizontalAccuracy
+        let match = CampusMaps.locate(lat: coord.latitude, lon: coord.longitude)
+        campusMatch = match
+        nearestCampusHint = match == nil
+            ? CampusMaps.nearestCampusDistance(lat: coord.latitude, lon: coord.longitude)
+            : nil
+        errorMessage = nil
+        if location.horizontalAccuracy >= 0 && location.horizontalAccuracy < 65 {
+            timeoutTask?.cancel()
+            timeoutTask = nil
+            manager.stopUpdatingLocation()
+            isLocating = false
+        }
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.authorizationStatus = status
+            switch status {
+            case .authorizedWhenInUse, .authorizedAlways:
+                if self.pendingLocateAfterAuth {
+                    self.beginUpdating()
+                }
+            case .denied, .restricted:
+                self.stopUpdating()
+                self.errorMessage = "定位权限未开启"
+            default:
+                break
+            }
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let latest = locations.last else { return }
+        Task { @MainActor [weak self] in
+            self?.applyLocation(latest)
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        let message = error.localizedDescription
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let clErr = error as? CLError, clErr.code == .locationUnknown {
+                return
+            }
+            self.timeoutTask?.cancel()
+            self.timeoutTask = nil
+            self.manager.stopUpdatingLocation()
+            self.isLocating = false
+            self.errorMessage = "定位失败：\(message)"
+        }
+    }
+}
+
+// MARK: - Dedicated Gesture Overlay (Strictly Isolates Map Pan/Pinch from Outer ScrollView)
+
+private struct MapGestureOverlay: UIViewRepresentable {
+    @Binding var scale: CGFloat
+    @Binding var offset: CGSize
+    let onTap: (CGPoint) -> Void
+    let onInteractionChanged: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = true
+
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 2
+        pan.cancelsTouchesInView = true
+        pan.delegate = context.coordinator
+
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
+        pinch.cancelsTouchesInView = true
+        pinch.delegate = context.coordinator
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.delegate = context.coordinator
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        singleTap.delegate = context.coordinator
+
+        view.addGestureRecognizer(pan)
+        view.addGestureRecognizer(pinch)
+        view.addGestureRecognizer(doubleTap)
+        view.addGestureRecognizer(singleTap)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: MapGestureOverlay
+        private var panBaseOffset: CGSize = .zero
+        private var pinchBaseScale: CGFloat = 1.0
+        private var activeGestures = 0
+
+        init(parent: MapGestureOverlay) {
+            self.parent = parent
+        }
+
+        private func clamped(_ proposed: CGSize, in size: CGSize, scale: CGFloat) -> CGSize {
+            let maxX = max(size.width * 0.28, (size.width * (scale - 1)) / 2 + size.width * 0.12)
+            let maxY = max(size.height * 0.28, (size.height * (scale - 1)) / 2 + size.height * 0.12)
+            return CGSize(
+                width: min(maxX, max(-maxX, proposed.width)),
+                height: min(maxY, max(-maxY, proposed.height))
+            )
+        }
+
+        private func setActive(delta: Int) {
+            activeGestures = max(0, activeGestures + delta)
+            parent.onInteractionChanged(activeGestures > 0)
+        }
+
+        @objc func handlePan(_ gr: UIPanGestureRecognizer) {
+            guard let view = gr.view else { return }
+            let t = gr.translation(in: view)
+            switch gr.state {
+            case .began:
+                panBaseOffset = parent.offset
+                setActive(delta: 1)
+            case .changed:
+                let proposed = CGSize(width: panBaseOffset.width + t.x, height: panBaseOffset.height + t.y)
+                parent.offset = clamped(proposed, in: view.bounds.size, scale: parent.scale)
+            case .ended, .cancelled, .failed:
+                parent.offset = clamped(parent.offset, in: view.bounds.size, scale: parent.scale)
+                setActive(delta: -1)
+            default:
+                break
+            }
+        }
+
+        @objc func handlePinch(_ gr: UIPinchGestureRecognizer) {
+            guard let view = gr.view else { return }
+            switch gr.state {
+            case .began:
+                pinchBaseScale = parent.scale
+                setActive(delta: 1)
+            case .changed:
+                let nextScale = min(5.0, max(1.0, pinchBaseScale * gr.scale))
+                parent.scale = nextScale
+                parent.offset = clamped(parent.offset, in: view.bounds.size, scale: nextScale)
+            case .ended, .cancelled, .failed:
+                if parent.scale <= 1.02 {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        parent.scale = 1.0
+                        parent.offset = .zero
+                    }
+                } else {
+                    parent.offset = clamped(parent.offset, in: view.bounds.size, scale: parent.scale)
+                }
+                setActive(delta: -1)
+            default:
+                break
+            }
+        }
+
+        @objc func handleSingleTap(_ gr: UITapGestureRecognizer) {
+            guard let view = gr.view else { return }
+            parent.onTap(gr.location(in: view))
+        }
+
+        @objc func handleDoubleTap(_ gr: UITapGestureRecognizer) {
+            guard let view = gr.view else { return }
+            let size = view.bounds.size
+            withAnimation(.easeOut(duration: 0.22)) {
+                if parent.scale > 1.35 {
+                    parent.scale = 1.0
+                    parent.offset = .zero
+                } else {
+                    let nextScale: CGFloat = 2.4
+                    let pt = gr.location(in: view)
+                    let dx = (size.width / 2 - pt.x) * (nextScale - 1)
+                    let dy = (size.height / 2 - pt.y) * (nextScale - 1)
+                    parent.scale = nextScale
+                    parent.offset = clamped(CGSize(width: dx, height: dy), in: size, scale: nextScale)
+                }
+            }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            let isPanPinch = (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
+                || (gestureRecognizer is UIPinchGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
+            return isPanPinch
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            return true
+        }
+    }
+}
+
 // MARK: - Offline Vector Campus Map View
 
 struct CampusMapView: View {
     var initialQuery: String? = nil
     var initialCampus: String? = nil
 
+    @StateObject private var locationManager = CampusLocationManager()
     @State private var selectedCampusName: String = "兴庆校区"
     @State private var selectedKind: CampusPlaceKind? = nil
     @State private var searchText: String = ""
     @State private var selectedPlace: CampusPlace? = nil
     @State private var didApplyInitial = false
+    @State private var userSelectedCampusManually = false
     @State private var mapScale: CGFloat = 1.0
-    @State private var lastMapScale: CGFloat = 1.0
     @State private var mapOffset: CGSize = .zero
-    @State private var lastMapOffset: CGSize = .zero
+    @State private var isInteractingWithMap = false
+    @State private var showFullscreenMap = false
 
     private var currentRegion: CampusMapRegion {
         CampusMaps.all.first(where: { $0.campus == selectedCampusName }) ?? CampusMaps.all[0]
@@ -638,6 +977,7 @@ struct CampusMapView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 campusPicker
+                locationStatusCard
                 searchBar
                 kindFilterRow
                 vectorMapCard
@@ -709,6 +1049,7 @@ struct CampusMapView: View {
             }
             .padding(20)
         }
+        .scrollDisabled(isInteractingWithMap)
         .scrollDismissesKeyboard(.interactively)
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("校园地图")
@@ -717,7 +1058,138 @@ struct CampusMapView: View {
             guard !didApplyInitial else { return }
             didApplyInitial = true
             applyInitialSelection()
+            locationManager.requestLocation()
         }
+        .onDisappear {
+            locationManager.stopUpdating()
+        }
+        .onChange(of: locationManager.campusMatch) { _, match in
+            guard let match, !userSelectedCampusManually, initialQuery == nil, initialCampus == nil else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                selectedCampusName = match.campus
+                resetMapTransform()
+            }
+        }
+        .sheet(isPresented: $showFullscreenMap) {
+            CampusFullscreenMapSheet(
+                region: currentRegion,
+                placesToDraw: filteredPlaces,
+                selectedPlace: $selectedPlace,
+                locationManager: locationManager
+            )
+        }
+    }
+
+    private var locationStatusCard: some View {
+        HStack(spacing: 10) {
+            if locationManager.isLocating {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在获取当前定位…")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.campusMuted)
+                Spacer()
+            } else if let match = locationManager.campusMatch {
+                Image(systemName: "location.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(Color.campusGreen, in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("当前位于：\(match.campus)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.campusInk)
+                    if let nearest = match.nearestPlace {
+                        Text("距 \(nearest.name) 约 \(Int(match.distanceMeters.rounded())) m")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(Color.campusMuted)
+                    }
+                }
+                Spacer()
+                if match.campus != selectedCampusName {
+                    Button("切换") {
+                        userSelectedCampusManually = true
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            selectedCampusName = match.campus
+                            selectedPlace = nil
+                            resetMapTransform()
+                        }
+                    }
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.campusGreen, in: Capsule())
+                    .buttonStyle(.plain)
+                }
+            } else if locationManager.isOutsideCampus {
+                Image(systemName: "location.slash.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(Color.campusOrange, in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("不在校区内")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.campusOrange)
+                    if let hint = locationManager.nearestCampusHint {
+                        Text(String(format: "距最近校区（%@）约 %.1f km", hint.campus, hint.distanceMeters / 1000.0))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(Color.campusMuted)
+                    } else {
+                        Text("可继续自由浏览四校区离线地图")
+                            .font(.caption2)
+                            .foregroundStyle(Color.campusMuted)
+                    }
+                }
+                Spacer()
+            } else if locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted {
+                Image(systemName: "location.slash")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.campusOrange)
+                Text("未开启定位权限，无法判断所在校区")
+                    .font(.caption)
+                    .foregroundStyle(Color.campusMuted)
+                Spacer()
+                Button("去设置") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.campusOrange, in: Capsule())
+                .buttonStyle(.plain)
+            } else {
+                Image(systemName: "location")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.campusBlue)
+                Text(locationManager.errorMessage ?? "点击定位以查看当前所在校区与步行距离")
+                    .font(.caption)
+                    .foregroundStyle(Color.campusMuted)
+                    .lineLimit(1)
+                Spacer()
+            }
+
+            if !locationManager.isLocating && locationManager.authorizationStatus != .denied && locationManager.authorizationStatus != .restricted {
+                Button {
+                    locationManager.requestLocation()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.campusBlue)
+                        .frame(width: 28, height: 28)
+                        .background(Color.campusBlue.opacity(0.10), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重新定位")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .campusCard()
     }
 
     private var campusPicker: some View {
@@ -726,6 +1198,7 @@ struct CampusMapView: View {
                 ForEach(CampusMaps.all) { region in
                     let active = selectedCampusName == region.campus
                     Button {
+                        userSelectedCampusManually = true
                         withAnimation(.easeInOut(duration: 0.2)) {
                             selectedCampusName = region.campus
                             selectedPlace = nil
@@ -804,168 +1277,18 @@ struct CampusMapView: View {
         let placesToDraw = filteredPlaces
 
         return VStack(spacing: 0) {
-            GeometryReader { geo in
-                let size = geo.size
-                ZStack {
-                    Color.campusTeal.opacity(0.05)
-                    Canvas { ctx, canvasSize in
-                        let projector = MapProjector(region: currentRegion, size: canvasSize)
-
-                        // Campus boundary
-                        for ring in geom.boundaries where ring.count >= 3 {
-                            var path = Path()
-                            for (idx, pt) in ring.enumerated() {
-                                let p = projector.point(lat: pt.lat, lon: pt.lon)
-                                if idx == 0 { path.move(to: p) } else { path.addLine(to: p) }
-                            }
-                            path.closeSubpath()
-                            ctx.fill(path, with: .color(Color.campusGreen.opacity(0.08)))
-                            ctx.stroke(path, with: .color(Color.campusGreen.opacity(0.35)), lineWidth: 1.5)
-                        }
-
-                        // Campus paths & roads
-                        for road in geom.roads where road.count >= 2 {
-                            var path = Path()
-                            for (idx, pt) in road.enumerated() {
-                                let p = projector.point(lat: pt.lat, lon: pt.lon)
-                                if idx == 0 { path.move(to: p) } else { path.addLine(to: p) }
-                            }
-                            ctx.stroke(path, with: .color(Color.campusMuted.opacity(0.28)), lineWidth: 1.2)
-                        }
-
-                        // Building outlines
-                        let visibleIds = Set(placesToDraw.map(\.id))
-                        for place in currentRegion.places {
-                            guard let outline = geom.outlines[place.id], outline.count >= 3 else { continue }
-                            var path = Path()
-                            for (idx, pt) in outline.enumerated() {
-                                let p = projector.point(lat: pt.lat, lon: pt.lon)
-                                if idx == 0 { path.move(to: p) } else { path.addLine(to: p) }
-                            }
-                            path.closeSubpath()
-                            let isSelected = (selectedPlace?.id == place.id)
-                            let isVisible = visibleIds.contains(place.id)
-                            if isSelected {
-                                ctx.fill(path, with: .color(place.kind.tint.opacity(0.55)))
-                                ctx.stroke(path, with: .color(place.kind.tint), lineWidth: 2.2)
-                            } else if isVisible {
-                                ctx.fill(path, with: .color(place.kind.tint.opacity(0.24)))
-                                ctx.stroke(path, with: .color(place.kind.tint.opacity(0.65)), lineWidth: 0.9)
-                            } else {
-                                ctx.fill(path, with: .color(Color.campusMuted.opacity(0.10)))
-                            }
-                        }
-
-                        // Point markers
-                        for place in placesToDraw {
-                            let pt = projector.point(lat: place.lat, lon: place.lon)
-                            let isSelected = (selectedPlace?.id == place.id)
-                            let r: CGFloat = isSelected ? 7.0 : (place.outline.isEmpty ? 4.2 : 3.0)
-                            let circle = Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
-                            ctx.fill(circle, with: .color(place.kind.tint))
-                            if isSelected {
-                                ctx.stroke(circle, with: .color(.white), lineWidth: 2.0)
-                            }
-                        }
-                    }
-                    .scaleEffect(mapScale)
-                    .offset(mapOffset)
-                    .contentShape(Rectangle())
-                    .onTapGesture { location in
-                        let projector = MapProjector(region: currentRegion, size: size)
-                        let unscaled = CGPoint(
-                            x: (location.x - size.width / 2 - mapOffset.width) / mapScale + size.width / 2,
-                            y: (location.y - size.height / 2 - mapOffset.height) / mapScale + size.height / 2
-                        )
-                        if let hit = nearestPlace(to: unscaled, in: placesToDraw, projector: projector) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                selectedPlace = hit
-                            }
-                        }
-                    }
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { value in
-                                let next = min(4.0, max(1.0, lastMapScale * value))
-                                mapScale = next
-                                if next <= 1.01 {
-                                    mapOffset = .zero
-                                    lastMapOffset = .zero
-                                }
-                            }
-                            .onEnded { _ in
-                                lastMapScale = mapScale
-                                if mapScale <= 1.01 {
-                                    resetMapTransform()
-                                } else {
-                                    mapOffset = clampedOffset(mapOffset, in: size, scale: mapScale)
-                                    lastMapOffset = mapOffset
-                                }
-                            }
-                    )
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 8)
-                            .onChanged { value in
-                                guard mapScale > 1.01 else { return }
-                                let proposed = CGSize(
-                                    width: lastMapOffset.width + value.translation.width,
-                                    height: lastMapOffset.height + value.translation.height
-                                )
-                                mapOffset = clampedOffset(proposed, in: size, scale: mapScale)
-                            }
-                            .onEnded { _ in
-                                lastMapOffset = mapOffset
-                            }
-                    )
-
-                    // Map overlay badge & reset
-                    VStack {
-                        HStack {
-                            Text("\(currentRegion.campus) · 离线简图")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color.campusInk)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(Color.campusSurface.opacity(0.9), in: Capsule())
-                            Spacer()
-                            if mapScale > 1.05 {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.2)) { resetMapTransform() }
-                                } label: {
-                                    Label("复位", systemImage: "arrow.counterclockwise")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(Color.black.opacity(0.65), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        Spacer()
-                        HStack {
-                            if let place = selectedPlace {
-                                Text("已选中：\(place.name)")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(place.kind.tint, in: Capsule())
-                            } else {
-                                Text("双指缩放 · 点击建筑查看步行距离与导航")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.campusMuted)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(Color.campusSurface.opacity(0.88), in: Capsule())
-                            }
-                            Spacer()
-                        }
-                    }
-                    .padding(12)
-                }
-            }
-            .frame(height: 300)
+            CampusVectorMapCanvasView(
+                region: currentRegion,
+                geometry: geom,
+                placesToDraw: placesToDraw,
+                selectedPlace: $selectedPlace,
+                locationManager: locationManager,
+                scale: $mapScale,
+                offset: $mapOffset,
+                onInteractionChanged: { isInteractingWithMap = $0 },
+                onExpandFullscreen: { showFullscreenMap = true }
+            )
+            .frame(height: 320)
         }
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.campusHairline, lineWidth: 1))
@@ -990,6 +1313,24 @@ struct CampusMapView: View {
                     Text("\(currentRegion.campus) · \(place.kind.label) · \(String(format: "%.5f, %.5f", place.lat, place.lon))")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(Color.campusMuted)
+                    if let userCoord = locationManager.currentCoordinate {
+                        let dist = CampusMaps.distanceMeters(
+                            lat1: userCoord.latitude,
+                            lon1: userCoord.longitude,
+                            lat2: place.lat,
+                            lon2: place.lon
+                        )
+                        if dist <= 3000 {
+                            let mins = max(1, Int((dist * 1.3 / 75.0).rounded()))
+                            Text("距你当前位置约 \(Int(dist.rounded())) m · 步行约 \(mins) 分钟")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Color.campusGreen)
+                        } else if locationManager.isOutsideCampus {
+                            Text(String(format: "你当前不在校区内 · 直线距离约 %.1f km", dist / 1000.0))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Color.campusOrange)
+                        }
+                    }
                 }
                 Spacer()
             }
@@ -1100,6 +1441,240 @@ struct CampusMapView: View {
         ])
     }
 
+    private func resetMapTransform() {
+        mapScale = 1.0
+        mapOffset = .zero
+    }
+}
+
+private struct CampusVectorMapCanvasView: View {
+    let region: CampusMapRegion
+    let geometry: DecodedCampusGeometry
+    let placesToDraw: [CampusPlace]
+    @Binding var selectedPlace: CampusPlace?
+    @ObservedObject var locationManager: CampusLocationManager
+    @Binding var scale: CGFloat
+    @Binding var offset: CGSize
+    let onInteractionChanged: (Bool) -> Void
+    var onExpandFullscreen: (() -> Void)? = nil
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let userCoordInRegion: CLLocationCoordinate2D? = {
+                guard let match = locationManager.campusMatch,
+                      match.campus == region.campus,
+                      let coord = locationManager.currentCoordinate else {
+                    return nil
+                }
+                return coord
+            }()
+
+            ZStack {
+                Color.campusTeal.opacity(0.05)
+                Canvas { ctx, canvasSize in
+                    let projector = MapProjector(region: region, size: canvasSize)
+
+                    for ring in geometry.boundaries where ring.count >= 3 {
+                        var path = Path()
+                        for (idx, pt) in ring.enumerated() {
+                            let p = projector.point(lat: pt.lat, lon: pt.lon)
+                            if idx == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                        }
+                        path.closeSubpath()
+                        ctx.fill(path, with: .color(Color.campusGreen.opacity(0.08)))
+                        ctx.stroke(path, with: .color(Color.campusGreen.opacity(0.35)), lineWidth: 1.5)
+                    }
+
+                    for road in geometry.roads where road.count >= 2 {
+                        var path = Path()
+                        for (idx, pt) in road.enumerated() {
+                            let p = projector.point(lat: pt.lat, lon: pt.lon)
+                            if idx == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                        }
+                        ctx.stroke(path, with: .color(Color.campusMuted.opacity(0.28)), lineWidth: 1.2)
+                    }
+
+                    let visibleIds = Set(placesToDraw.map(\.id))
+                    for place in region.places {
+                        guard let outline = geometry.outlines[place.id], outline.count >= 3 else { continue }
+                        var path = Path()
+                        for (idx, pt) in outline.enumerated() {
+                            let p = projector.point(lat: pt.lat, lon: pt.lon)
+                            if idx == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                        }
+                        path.closeSubpath()
+                        let isSelected = (selectedPlace?.id == place.id)
+                        let isVisible = visibleIds.contains(place.id)
+                        if isSelected {
+                            ctx.fill(path, with: .color(place.kind.tint.opacity(0.55)))
+                            ctx.stroke(path, with: .color(place.kind.tint), lineWidth: 2.2)
+                        } else if isVisible {
+                            ctx.fill(path, with: .color(place.kind.tint.opacity(0.24)))
+                            ctx.stroke(path, with: .color(place.kind.tint.opacity(0.65)), lineWidth: 0.9)
+                        } else {
+                            ctx.fill(path, with: .color(Color.campusMuted.opacity(0.10)))
+                        }
+                    }
+
+                    for place in placesToDraw {
+                        let pt = projector.point(lat: place.lat, lon: place.lon)
+                        let isSelected = (selectedPlace?.id == place.id)
+                        let r: CGFloat = isSelected ? 7.0 : (place.outline.isEmpty ? 4.2 : 3.0)
+                        let circle = Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
+                        ctx.fill(circle, with: .color(place.kind.tint))
+                        if isSelected {
+                            ctx.stroke(circle, with: .color(.white), lineWidth: 2.0)
+                        }
+                    }
+
+                    if let userCoord = userCoordInRegion {
+                        let pt = projector.point(lat: userCoord.latitude, lon: userCoord.longitude)
+                        let haloR: CGFloat = 15.0
+                        let halo = Path(ellipseIn: CGRect(x: pt.x - haloR, y: pt.y - haloR, width: haloR * 2, height: haloR * 2))
+                        ctx.fill(halo, with: .color(Color.campusBlue.opacity(0.22)))
+                        let dotR: CGFloat = 6.5
+                        let dot = Path(ellipseIn: CGRect(x: pt.x - dotR, y: pt.y - dotR, width: dotR * 2, height: dotR * 2))
+                        ctx.fill(dot, with: .color(Color.campusBlue))
+                        ctx.stroke(dot, with: .color(.white), lineWidth: 2.2)
+                    }
+                }
+                .scaleEffect(scale)
+                .offset(offset)
+
+                MapGestureOverlay(
+                    scale: $scale,
+                    offset: $offset,
+                    onTap: { location in
+                        let projector = MapProjector(region: region, size: size)
+                        let unscaled = CGPoint(
+                            x: (location.x - size.width / 2 - offset.width) / scale + size.width / 2,
+                            y: (location.y - size.height / 2 - offset.height) / scale + size.height / 2
+                        )
+                        if let hit = nearestPlace(to: unscaled, in: placesToDraw, projector: projector) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                selectedPlace = hit
+                            }
+                        }
+                    },
+                    onInteractionChanged: onInteractionChanged
+                )
+
+                VStack {
+                    HStack(spacing: 6) {
+                        Text("\(region.campus) · 离线简图")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.campusInk)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.campusSurface.opacity(0.92), in: Capsule())
+
+                        if locationManager.isOutsideCampus {
+                            Text("不在校区内")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.campusOrange, in: Capsule())
+                        }
+
+                        Spacer()
+
+                        if scale > 1.05 || abs(offset.width) > 4 || abs(offset.height) > 4 {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    scale = 1.0
+                                    offset = .zero
+                                }
+                            } label: {
+                                Label("复位", systemImage: "arrow.counterclockwise")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Color.black.opacity(0.65), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Spacer()
+
+                    HStack(alignment: .bottom) {
+                        if let place = selectedPlace {
+                            Text("已选中：\(place.name)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(place.kind.tint, in: Capsule())
+                        } else {
+                            Text("单指拖拽 · 双指缩放 · 点选建筑")
+                                .font(.caption2)
+                                .foregroundStyle(Color.campusMuted)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.campusSurface.opacity(0.90), in: Capsule())
+                        }
+
+                        Spacer()
+
+                        VStack(spacing: 6) {
+                            hudIconButton(systemName: "plus", label: "放大地图") {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    scale = min(5.0, scale * 1.4)
+                                }
+                            }
+                            hudIconButton(systemName: "minus", label: "缩小地图") {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    let next = max(1.0, scale / 1.4)
+                                    scale = next
+                                    if next <= 1.02 { offset = .zero }
+                                }
+                            }
+                            hudIconButton(systemName: "location.fill", label: "定位当前位置") {
+                                locationManager.requestLocation()
+                                if let coord = userCoordInRegion {
+                                    let projector = MapProjector(region: region, size: size)
+                                    let pt = projector.point(lat: coord.latitude, lon: coord.longitude)
+                                    let targetScale = max(scale, 2.2)
+                                    let maxX = max(size.width * 0.28, (size.width * (targetScale - 1)) / 2 + size.width * 0.12)
+                                    let maxY = max(size.height * 0.28, (size.height * (targetScale - 1)) / 2 + size.height * 0.12)
+                                    let dx = (size.width / 2 - pt.x) * (targetScale - 1)
+                                    let dy = (size.height / 2 - pt.y) * (targetScale - 1)
+                                    withAnimation(.easeOut(duration: 0.25)) {
+                                        scale = targetScale
+                                        offset = CGSize(
+                                            width: min(maxX, max(-maxX, dx)),
+                                            height: min(maxY, max(-maxY, dy))
+                                        )
+                                    }
+                                }
+                            }
+                            if let onExpandFullscreen {
+                                hudIconButton(systemName: "arrow.up.left.and.arrow.down.right", label: "全屏查看地图", action: onExpandFullscreen)
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+            }
+        }
+    }
+
+    private func hudIconButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Color.campusInk)
+                .frame(width: 30, height: 30)
+                .background(Color.campusSurface.opacity(0.94), in: Circle())
+                .overlay(Circle().stroke(Color.campusHairline, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
     private func nearestPlace(to pt: CGPoint, in places: [CampusPlace], projector: MapProjector) -> CampusPlace? {
         var best: (place: CampusPlace, dist: CGFloat)?
         for p in places {
@@ -1115,21 +1690,39 @@ struct CampusMapView: View {
         }
         return best?.place
     }
+}
 
-    private func resetMapTransform() {
-        mapScale = 1.0
-        lastMapScale = 1.0
-        mapOffset = .zero
-        lastMapOffset = .zero
-    }
+private struct CampusFullscreenMapSheet: View {
+    let region: CampusMapRegion
+    let placesToDraw: [CampusPlace]
+    @Binding var selectedPlace: CampusPlace?
+    @ObservedObject var locationManager: CampusLocationManager
+    @Environment(\.dismiss) private var dismiss
 
-    private func clampedOffset(_ proposed: CGSize, in size: CGSize, scale: CGFloat) -> CGSize {
-        let maxX = max(0, (size.width * (scale - 1)) / 2)
-        let maxY = max(0, (size.height * (scale - 1)) / 2)
-        return CGSize(
-            width: min(maxX, max(-maxX, proposed.width)),
-            height: min(maxY, max(-maxY, proposed.height))
-        )
+    @State private var scale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+
+    var body: some View {
+        NavigationStack {
+            CampusVectorMapCanvasView(
+                region: region,
+                geometry: CampusGeometryStore.geometry(for: region.campus),
+                placesToDraw: placesToDraw,
+                selectedPlace: $selectedPlace,
+                locationManager: locationManager,
+                scale: $scale,
+                offset: $offset,
+                onInteractionChanged: { _ in }
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .navigationTitle(region.campus)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }
 

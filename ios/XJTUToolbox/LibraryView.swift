@@ -179,18 +179,8 @@ struct LibraryView: View {
                             }
                         }
                     }
-                    Section("接入方式（当前：\(library.transportLabel)）") {
-                        ForEach(LibraryAccessPreference.allCases) { pref in
-                            Button {
-                                library.setAccessPreference(pref)
-                            } label: {
-                                if pref == library.accessPreference {
-                                    Label(pref.label, systemImage: "checkmark")
-                                } else {
-                                    Text(pref.label)
-                                }
-                            }
-                        }
+                    Section("网络接入") {
+                        Label("已统一通过 WebVPN 接入", systemImage: "network.badge.shield.half.filled")
                     }
                     Section {
                         Button {

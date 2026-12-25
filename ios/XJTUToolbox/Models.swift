@@ -674,6 +674,7 @@ final class CampusStore: ObservableObject {
     @Published private(set) var liveWeatherSymbol: String?
     @Published var loginRequest: LoginTarget?
     @Published var statusMessage: String?
+    @Published var activeAttendanceBanner: CampusAttendanceAlertBanner?
 
     private var activeRefreshTask: Task<Void, Never>?
     private var activeRefreshToken: UUID?
@@ -681,6 +682,7 @@ final class CampusStore: ObservableObject {
     private var lastKeepAliveAt: Date?
     private var authGeneration = 0
     private var activeBackgroundFlushTask: UIBackgroundTaskIdentifier = .invalid
+    private var alertedAttendanceCheckpoints: Set<String> = []
 
     private static let cacheKey = "campus.snapshot.v2"
     private static let customEventsKey = "campus.customEvents.v1"
@@ -824,6 +826,9 @@ final class CampusStore: ObservableObject {
         profile.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
         }
+        liveActivity.onAgendaDidExpire = { [weak self] in
+            self?.syncAgendaLiveActivityIfEnabled()
+        }
 
         startKeepAliveLoop()
         Task {
@@ -938,6 +943,11 @@ final class CampusStore: ObservableObject {
             Task {
                 await self.refreshWeather(force: false)
             }
+            if isAuthenticated {
+                Task {
+                    await self.syncTodayAttendanceAndAlerts(force: false)
+                }
+            }
             Task {
                 await api.restoreMissingCookiesIfNeeded()
                 let now = Date()
@@ -1007,6 +1017,7 @@ final class CampusStore: ObservableObject {
             Task { await self.lms.refreshTodosSilently() }
             Task { await self.inbox.load(force: false) }
             Task { await self.profile.load(force: false, silent: true) }
+            Task { await self.syncTodayAttendanceAndAlerts(force: false) }
         case .loginRequired:
             isAuthenticated = false
             refreshSavedAccountSummary()
@@ -1034,6 +1045,7 @@ final class CampusStore: ObservableObject {
             Task { await self.lms.refreshTodosSilently() }
             Task { await self.inbox.load(force: false) }
             Task { await self.profile.load(force: false, silent: true) }
+            Task { await self.syncTodayAttendanceAndAlerts(force: false) }
         }
     }
 
@@ -1074,6 +1086,8 @@ final class CampusStore: ObservableObject {
         lastKeepAliveAt = nil
         statusMessage = nil
         examStatusMessage = nil
+        activeAttendanceBanner = nil
+        alertedAttendanceCheckpoints.removeAll()
         isAuthenticated = false
         isCardPortalConnected = false
         refreshSavedAccountSummary()
@@ -1170,6 +1184,7 @@ final class CampusStore: ObservableObject {
             Task { await self.lms.refreshTodosSilently() }
             Task { await self.inbox.load(force: false) }
             Task { await self.profile.load(force: false, silent: true) }
+            Task { await self.syncTodayAttendanceAndAlerts(force: true) }
         }
     }
 
@@ -1286,6 +1301,7 @@ final class CampusStore: ObservableObject {
         saveCachedSnapshot()
         resyncRemindersIfEnabled()
         syncAgendaLiveActivityIfEnabled()
+        Task { await self.syncTodayAttendanceAndAlerts(force: false) }
 
         if !failures.isEmpty {
             statusMessage = failures.joined(separator: "；")
@@ -1401,6 +1417,85 @@ final class CampusStore: ObservableObject {
         }
         let after = remaining.count > 1 ? remaining[1] : nil
         Task { await self.liveActivity.startOrUpdateAgenda(item: next, nextItem: after, now: now) }
+    }
+
+    func todayCourses(at now: Date = .now) -> [Course] {
+        agendaItems(on: now).compactMap { item in
+            if case .course(let course) = item.kind {
+                return course
+            }
+            return nil
+        }
+    }
+
+    func syncTodayAttendanceAndAlerts(force: Bool = false, now: Date = .now) async {
+        guard isAuthenticated else { return }
+        let todayStr = Self.campusDateString(from: now)
+        alertedAttendanceCheckpoints = alertedAttendanceCheckpoints.filter { $0.hasPrefix("\(todayStr)|") }
+
+        let coursesToday = todayCourses(at: now)
+        guard !coursesToday.isEmpty else {
+            activeAttendanceBanner = nil
+            await reminders.syncTodayAttendanceCheckInAlerts(coursesToday: [], isCheckedIn: { _ in true }, now: now)
+            return
+        }
+
+        await attendance.refreshTodayStatus(force: force)
+        await reminders.syncTodayAttendanceCheckInAlerts(
+            coursesToday: coursesToday,
+            isCheckedIn: { attendance.isCourseCheckedInToday($0, now: now) },
+            now: now
+        )
+
+        guard let next = remainingAgendaItemsToday(now: now).first,
+              case .course(let course) = next.kind else {
+            activeAttendanceBanner = nil
+            return
+        }
+
+        if attendance.isCourseCheckedInToday(course, now: now) {
+            if activeAttendanceBanner?.courseName == course.name {
+                activeAttendanceBanner = nil
+            }
+            return
+        }
+
+        guard reminders.settings.attendanceCheckInEnabled,
+              attendance.lastTodaySyncAt != nil,
+              attendance.todayDateString == todayStr else {
+            return
+        }
+
+        let cal = ExamCountdown.campusCalendar
+        let nowMinute = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        let delta = nowMinute - next.sortMinute
+        let checkpoint: String?
+        if (-5...2).contains(delta) {
+            checkpoint = "pre5"
+        } else if (3...15).contains(delta) {
+            checkpoint = "post3"
+        } else {
+            checkpoint = nil
+        }
+
+        guard let checkpoint else { return }
+        let key = "\(todayStr)|\(course.id)|\(checkpoint)"
+        guard !alertedAttendanceCheckpoints.contains(key) else { return }
+        alertedAttendanceCheckpoints.insert(key)
+
+        let isPostStart = (checkpoint == "post3")
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        activeAttendanceBanner = CampusAttendanceAlertBanner(
+            id: key,
+            courseName: course.name,
+            room: course.room,
+            title: isPostStart ? "开课 3 分钟仍未考勤" : "课前 5 分钟未考勤",
+            detail: isPostStart
+                ? "\(course.name) 已开课超过 3 分钟，尚未检测到考勤打卡"
+                : "\(course.name) 即将上课，尚未检测到考勤打卡",
+            isPostStart: isPostStart
+        )
+        await reminders.sendImmediateAttendanceAlert(course: course, isPostStart: isPostStart)
     }
 
     private static let campusDayFormatter: DateFormatter = {
@@ -1631,6 +1726,15 @@ final class CampusStore: ObservableObject {
 
         return groups.sorted { $0.date < $1.date }
     }
+}
+
+struct CampusAttendanceAlertBanner: Identifiable, Equatable {
+    let id: String
+    let courseName: String
+    let room: String
+    let title: String
+    let detail: String
+    let isPostStart: Bool
 }
 
 extension Color {

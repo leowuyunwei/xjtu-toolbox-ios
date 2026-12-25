@@ -139,6 +139,10 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 20) {
                 headerBar
 
+                if let banner = store.activeAttendanceBanner {
+                    HomeAttendanceAlertBannerView(banner: banner, store: store)
+                }
+
                 if store.isSyncingAfterLogin {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
@@ -153,7 +157,13 @@ struct HomeView: View {
 
                 if store.isAuthenticated || !store.customEvents.isEmpty || store.isSyncingAfterLogin {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
+                        let triggerKey = attendanceCheckpointKey(now: context.date)
                         nextAgendaHeroCard(now: context.date)
+                            .task(id: triggerKey) {
+                                guard store.isAuthenticated, !triggerKey.isEmpty else { return }
+                                let shouldForce = triggerKey.hasSuffix("|pre5") || triggerKey.hasSuffix("|post3")
+                                await store.syncTodayAttendanceAndAlerts(force: shouldForce, now: context.date)
+                            }
                     }
                 }
 
@@ -288,6 +298,31 @@ struct HomeView: View {
         }
     }
 
+    private func attendanceCheckpointKey(now: Date) -> String {
+        guard store.isAuthenticated else { return "" }
+        let cal = ExamCountdown.campusCalendar
+        let dayKey = CampusStore.campusDateString(from: now)
+        let nowMinute = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        guard let next = store.remainingAgendaItemsToday(now: now).first,
+              case .course(let course) = next.kind else {
+            return ""
+        }
+        if store.attendance.isCourseCheckedInToday(course, now: now) {
+            return ""
+        }
+        let delta = nowMinute - next.sortMinute
+        if (3...15).contains(delta) {
+            return "\(dayKey)|\(course.id)|post3"
+        }
+        if (-5...2).contains(delta) {
+            return "\(dayKey)|\(course.id)|pre5"
+        }
+        if store.attendance.lastTodaySyncAt == nil || store.attendance.todayDateString != dayKey {
+            return "\(dayKey)|\(course.id)|init"
+        }
+        return ""
+    }
+
     private func nextAgendaHeroCard(now: Date) -> some View {
         let cal = ExamCountdown.campusCalendar
         let nowWeekday = (cal.component(.weekday, from: now) + 5) % 7 + 1
@@ -306,122 +341,145 @@ struct HomeView: View {
         }()
 
         return ZStack(alignment: .topTrailing) {
-            NavigationLink(destination: AgendaView()) {
-                VStack(alignment: .leading, spacing: 13) {
-                    HStack(spacing: 8) {
-                        Label(headerTitle, systemImage: "calendar.badge.clock")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.white.opacity(0.92))
-                        Spacer()
-                        Text("星期\(weekdayNames[nowWeekday - 1])")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.17), in: Capsule())
-                        Text(store.currentWeekLabel)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.17), in: Capsule())
-                        Spacer().frame(width: 32)
-                    }
-
-                    if store.isLoading && store.courses.isEmpty && remaining.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView().tint(Color.white)
-                            Text("正在同步今日日程…")
-                                .font(.headline)
-                                .foregroundStyle(Color.white)
-                        }
-                        .padding(.vertical, 6)
-                    } else if let next = nextItem {
+            VStack(alignment: .leading, spacing: 12) {
+                NavigationLink(destination: AgendaView()) {
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 8) {
-                            Text(next.badgeLabel)
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(CampusTheme.accentColor(for: phase))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.white, in: Capsule())
-                            Text(next.statusText(at: nowMinute))
-                                .font(.caption.weight(.semibold))
+                            Label(headerTitle, systemImage: "calendar.badge.clock")
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Color.white.opacity(0.92))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("周\(weekdayNames[nowWeekday - 1]) · \(store.currentWeekLabel)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.18), in: Capsule())
+                                .lineLimit(1)
+                            Spacer().frame(width: 34)
                         }
 
-                        Text(next.title)
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(Color.white)
-                            .lineLimit(2)
-
-                        HStack(spacing: 12) {
-                            Label(next.timeRangeText, systemImage: "clock.fill")
-                            if !next.location.isEmpty {
-                                Label(next.location, systemImage: "mappin.and.ellipse")
+                        if store.isLoading && store.courses.isEmpty && remaining.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView().tint(Color.white)
+                                Text("正在同步今日日程…")
+                                    .font(.headline)
+                                    .foregroundStyle(Color.white)
+                            }
+                            .padding(.vertical, 6)
+                        } else if let next = nextItem {
+                            HStack(spacing: 8) {
+                                Text(next.badgeLabel)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(CampusTheme.accentColor(for: phase))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.white, in: Capsule())
+                                Text(next.statusText(at: nowMinute))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.white.opacity(0.92))
                                     .lineLimit(1)
                             }
-                            Spacer(minLength: 0)
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color.white.opacity(0.95))
-                        .padding(12)
-                        .background(Color.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
 
-                        if remaining.count > 1 {
-                            let after = remaining[1]
-                            Text("今日余下 \(remaining.count) 项 · 之后：\(after.timeRangeText) \(after.title)")
-                                .font(.caption)
-                                .foregroundStyle(Color.white.opacity(0.84))
-                                .lineLimit(1)
+                            Text(next.title)
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(Color.white)
+                                .lineLimit(2)
+
+                            HStack(spacing: 12) {
+                                Label(next.timeRangeText, systemImage: "clock.fill")
+                                if !next.location.isEmpty {
+                                    Label(next.location, systemImage: "mappin.and.ellipse")
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.95))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
                         } else {
-                            Text("这是今日最后一项安排 · 点击查看全部日程")
+                            Text(totalToday.isEmpty ? "今天没有待办日程" : "今天的安排已悉数完成")
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(Color.white)
+                            Text(totalToday.isEmpty ? "享受这段属于自己的慢时光吧。" : "辛苦啦，留点时间好好休息吧。")
                                 .font(.caption)
-                                .foregroundStyle(Color.white.opacity(0.82))
+                                .foregroundStyle(Color.white.opacity(0.86))
+                            if let tmr = tomorrowFirst {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "sunrise.fill")
+                                    Text("明日预告：\(tmr.timeRangeText) · \(tmr.title)")
+                                        .lineLimit(1)
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.white.opacity(0.94))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                            }
                         }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                if let next = nextItem {
+                    if store.isAuthenticated, case .course(let course) = next.kind {
+                        HomeCourseAttendanceStrip(
+                            course: course,
+                            attendance: store.attendance,
+                            reminders: store.reminders,
+                            now: now,
+                            onRefresh: {
+                                Task { await store.syncTodayAttendanceAndAlerts(force: true, now: now) }
+                            }
+                        )
+                    }
+
+                    HStack(alignment: .center, spacing: 10) {
+                        NavigationLink(destination: AgendaView()) {
+                            if remaining.count > 1 {
+                                let after = remaining[1]
+                                Text("余下 \(remaining.count) 项 · 之后 \(after.title)")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.white.opacity(0.86))
+                                    .lineLimit(1)
+                            } else {
+                                Text("今日最后一项 · 查看全部日程")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.white.opacity(0.84))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer(minLength: 4)
 
                         if !next.isAllDay {
                             let after = remaining.count > 1 ? remaining[1] : nil
                             HomeLiveActivityToggleRow(live: store.liveActivity, item: next, nextItem: after)
                         }
-                    } else {
-                        Text(totalToday.isEmpty ? "今天没有待办日程" : "今天的安排已悉数完成")
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(Color.white)
-                        Text(totalToday.isEmpty ? "享受这段属于自己的慢时光吧。" : "辛苦啦，留点时间好好休息吧。")
-                            .font(.caption)
-                            .foregroundStyle(Color.white.opacity(0.86))
-                        if let tmr = tomorrowFirst {
-                            HStack(spacing: 8) {
-                                Image(systemName: "sunrise.fill")
-                                Text("明日预告：\(tmr.timeRangeText) · \(tmr.title)")
-                                    .lineLimit(1)
-                            }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.white.opacity(0.94))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
-                        }
                     }
                 }
-                .padding(20)
-                .background(
-                    ZStack(alignment: .bottomTrailing) {
-                        LinearGradient(
-                            colors: CampusTheme.heroColors(for: phase),
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        Image(systemName: store.liveWeatherSymbol ?? phase.symbol)
-                            .font(.system(size: 92, weight: .regular))
-                            .foregroundStyle(Color.white.opacity(0.15))
-                            .offset(x: 12, y: 16)
-                            .contentTransition(.symbolEffect(.replace))
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 26))
-                )
             }
-            .buttonStyle(.plain)
+            .padding(20)
+            .background(
+                ZStack(alignment: .bottomTrailing) {
+                    LinearGradient(
+                        colors: CampusTheme.heroColors(for: phase),
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Image(systemName: store.liveWeatherSymbol ?? phase.symbol)
+                        .font(.system(size: 92, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.14))
+                        .offset(x: 12, y: 16)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 26))
+            )
 
             Button {
                 showCreateEventSheet = true
@@ -1365,7 +1423,182 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.32"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.33"
+    }
+}
+
+private struct HomeAttendanceAlertBannerView: View {
+    let banner: CampusAttendanceAlertBanner
+    @ObservedObject var store: CampusStore
+
+    var body: some View {
+        let tint = banner.isPostStart ? Color.campusPink : Color.campusOrange
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "bell.badge.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(tint, in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(banner.title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(tint)
+                    Text(banner.detail + (banner.room.isEmpty ? "" : "（\(banner.room)）"))
+                        .font(.caption)
+                        .foregroundStyle(Color.campusInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.activeAttendanceBanner = nil
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.campusMuted)
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭考勤提醒")
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    Task { await store.syncTodayAttendanceAndAlerts(force: true) }
+                } label: {
+                    Label("重新核验", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(tint.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                NavigationLink(destination: CampusAttendanceView(attendanceStore: store.attendance)) {
+                    Text("查看考勤")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(tint, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+        }
+        .padding(14)
+        .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(tint.opacity(0.38), lineWidth: 1))
+    }
+}
+
+private struct HomeCourseAttendanceStrip: View {
+    let course: Course
+    @ObservedObject var attendance: CampusAttendanceStore
+    @ObservedObject var reminders: CampusReminderStore
+    let now: Date
+    let onRefresh: () -> Void
+
+    var body: some View {
+        let state = attendance.checkInState(for: course, now: now)
+        let visual = Self.style(for: state)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: visual.icon)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(visual.badgeColor)
+                    .frame(width: 22, height: 22)
+                    .background(Color.white, in: Circle())
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(visual.badgeText)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                    Text(visual.detailText)
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.84))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if attendance.isSyncingToday {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Color.white)
+                } else {
+                    Button(action: onRefresh) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .frame(width: 26, height: 26)
+                            .background(Color.white.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("刷新本节考勤")
+                }
+
+                NavigationLink(destination: CampusAttendanceView(attendanceStore: attendance)) {
+                    HStack(spacing: 2) {
+                        Text("考勤")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.20), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if reminders.authorizationStatus == .notDetermined && reminders.settings.attendanceCheckInEnabled {
+                Button {
+                    Task {
+                        _ = await reminders.requestAuthorizationIfNeeded()
+                        onRefresh()
+                    }
+                } label: {
+                    Label("点此开启课前 5 分钟 / 开课 3 分钟未考勤弹窗提醒", systemImage: "bell.badge")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.92))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(visual.borderColor, lineWidth: 1)
+        )
+    }
+
+    private static func style(for state: CampusCourseCheckInState) -> (icon: String, badgeText: String, detailText: String, badgeColor: Color, borderColor: Color) {
+        switch state {
+        case .checkedIn(let badge, let detail, let status):
+            let c: Color = status == .late ? .campusOrange : (status == .leave ? .campusBlue : .campusGreen)
+            let sym = status == .leave ? "calendar.badge.checkmark" : "checkmark.circle.fill"
+            return (sym, badge, detail, c, Color.campusGreen.opacity(0.55))
+        case .absent(let detail):
+            return ("xmark.circle.fill", "考勤异常 · 缺勤", detail, .campusPink, Color.campusPink.opacity(0.75))
+        case .uncheckedUrgent(let badge, let detail):
+            return ("exclamationmark.triangle.fill", badge, detail, .campusOrange, Color.campusOrange.opacity(0.85))
+        case .uncheckedUpcoming(let detail):
+            return ("clock.badge.questionmark", "本节待考勤", detail, .campusBlue, Color.white.opacity(0.18))
+        case .syncing:
+            return ("arrow.triangle.2.circlepath", "正在核验考勤…", "同步今日刷卡流水", .campusTeal, Color.white.opacity(0.18))
+        case .unavailable(let detail):
+            return ("person.badge.clock", "未同步今日考勤", detail, .campusMuted, Color.white.opacity(0.18))
+        }
     }
 }
 
@@ -1388,7 +1621,7 @@ private struct HomeLiveActivityToggleRow: View {
             HStack(spacing: 5) {
                 Image(systemName: isActive ? "dot.radiowaves.left.and.right" : "rectangle.topthird.inset.filled")
                     .font(.caption2.weight(.bold))
-                Text(isActive ? "灵动岛显示中 · 点击结束" : "固定到灵动岛")
+                Text(isActive ? "灵动岛中" : "上岛")
                     .font(.caption2.weight(.semibold))
             }
             .foregroundStyle(.white)
@@ -1397,6 +1630,7 @@ private struct HomeLiveActivityToggleRow: View {
             .background(isActive ? Color.white.opacity(0.28) : Color.white.opacity(0.16), in: Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(isActive ? "结束灵动岛日程提醒" : "将日程固定到灵动岛")
     }
 }
 
