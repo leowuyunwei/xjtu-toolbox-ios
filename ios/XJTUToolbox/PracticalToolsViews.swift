@@ -326,10 +326,13 @@ struct EmptyClassroomView: View {
                     Task { await reloadRooms(for: newMode, force: false) }
                 }
 
-                if roomStore.mode == .cdn {
+                switch roomStore.mode {
+                case .live:
+                    LiveRoomSectionView(liveStore: store.liveRoom)
+                case .cdn:
                     cdnFilterPanel
                     cdnResultSection
-                } else {
+                case .direct:
                     directFilterPanel
                     directResultSection
                 }
@@ -341,7 +344,9 @@ struct EmptyClassroomView: View {
         }
         .task {
             roomStore.syncDateIfStale()
-            if roomStore.cdnRooms.isEmpty && roomStore.mode == .cdn {
+            if roomStore.mode == .live && store.isAuthenticated && store.liveRoom.snapshot == nil {
+                await store.liveRoom.load(force: false)
+            } else if roomStore.cdnRooms.isEmpty && roomStore.mode == .cdn {
                 await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: false)
             }
         }
@@ -357,6 +362,9 @@ struct EmptyClassroomView: View {
 
     private func reloadRooms(for mode: EmptyRoomSourceMode, force: Bool) async {
         switch mode {
+        case .live:
+            guard store.isAuthenticated else { return }
+            await store.liveRoom.load(force: force)
         case .cdn:
             await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: force)
         case .direct:
@@ -2249,6 +2257,7 @@ private struct SimpleSharedWebView: UIViewRepresentable {
             "kq.xjtu.edu.cn",
             "bk-kq.xjtu.edu.cn",
             "yjs-kq.xjtu.edu.cn",
+            "iclassface.xjtu.edu.cn",
             "jiaocai.lib.xjtu.edu.cn",
             "jiaocai1.lib.xjtu.edu.cn",
             "rg.lib.xjtu.edu.cn",

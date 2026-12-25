@@ -119,6 +119,7 @@ enum XjtuBellTime {
 // MARK: - Empty Classroom Service (CDN Daily Snapshot + JWXT Real-Time Direct)
 
 enum EmptyRoomSourceMode: String, CaseIterable, Identifiable {
+    case live
     case cdn
     case direct
 
@@ -126,15 +127,17 @@ enum EmptyRoomSourceMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
+        case .live: "实时人数"
         case .cdn: "全天课表"
-        case .direct: "实时查询"
+        case .direct: "教务直连"
         }
     }
 
     var shortLabel: String {
         switch self {
+        case .live: "实时人数"
         case .cdn: "全天课表"
-        case .direct: "实时查询"
+        case .direct: "教务直连"
         }
     }
 }
@@ -201,7 +204,7 @@ struct EmptyRoomCodeOption: Identifiable, Equatable {
 
 @MainActor
 final class EmptyRoomStore: ObservableObject {
-    @Published var mode: EmptyRoomSourceMode = .cdn
+    @Published var mode: EmptyRoomSourceMode = .live
     @Published var selectedCampus: String = "兴庆校区"
     @Published var selectedBuilding: String = "主楼A"
     @Published var selectedDate: String = XjtuBellTime.campusTodayString()

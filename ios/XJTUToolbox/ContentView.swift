@@ -1024,7 +1024,7 @@ enum ToolSection: String, CaseIterable, Identifiable {
 }
 
 enum ToolDestination: String, Hashable, CaseIterable, Identifiable {
-    case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, termReport, transcript, attendance, degree, textbook, studyArchive, evaluation, faculty
+    case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, termReport, transcript, attendance, iclassface, degree, textbook, studyArchive, evaluation, faculty
     case library, venue, card, coupon, inbox, activities, fitness, calendar, reminders, dynamicIsland, campusMap, bus, yellowPage, qrLogin, webvpn
     case breathing, moodJournal, mindfulFocus, comfortNote
 
@@ -1059,6 +1059,7 @@ enum CampusToolCatalog {
         ToolEntry(section: .academic, title: "学期报告", subtitle: "学业成绩·课表·校园足迹", icon: "doc.text.image.fill", color: Color.campusPurple, keywords: "回顾 总结 海报 绩点 早八", destination: .termReport),
         ToolEntry(section: .academic, title: "电子成绩单", subtitle: "官方签章 PDF 下载", icon: "doc.richtext.fill", color: Color.campusPurple, keywords: "pdf 签章 证明", destination: .transcript),
         ToolEntry(section: .academic, title: "课程考勤", subtitle: "出勤统计·流水·请假", icon: "checkmark.seal.fill", color: Color.campusTeal, keywords: "kq 签到 请假 出勤", destination: .attendance),
+        ToolEntry(section: .academic, title: "人脸签到", subtitle: "当日刷脸/刷卡快速流水", icon: "faceid", color: Color.campusTeal, keywords: "iclassface 考勤 打卡 刷脸 签到 流水", destination: .iclassface),
         ToolEntry(section: .academic, title: "培养方案", subtitle: "毕业学分与进度核查", icon: "checklist.checked", color: Color.campusPurple, keywords: "毕业 学分 方案 转专业", destination: .degree),
         ToolEntry(section: .academic, title: "教材教参", subtitle: "课程电子教材检索阅读", icon: "books.vertical.fill", color: Color.campusOrange, keywords: "书 电子书 图书馆 课本", destination: .textbook),
         ToolEntry(section: .academic, title: "学辅资料库", subtitle: "历年真题与课程复习资料", icon: "folder.fill", color: Color.campusTeal, keywords: "zyxf 仲英 试卷 真题 笔记", destination: .studyArchive),
@@ -1104,6 +1105,7 @@ enum CampusToolCatalog {
         case .termReport: CampusTermReportView()
         case .transcript: TranscriptGeneratorView(transcriptStore: store.transcript)
         case .attendance: CampusAttendanceView(attendanceStore: store.attendance)
+        case .iclassface: CampusIclassfaceView(faceStore: store.iclassface)
         case .degree: DegreeAuditView(degreeStore: store.degree)
         case .textbook: CampusTextbookView(textbookStore: store.textbook)
         case .studyArchive: StudyArchiveView(archiveStore: store.studyArchive)
@@ -1566,6 +1568,7 @@ private enum CampusTempCacheManager {
         "library-plan-cache",
         "empty-room-cdn",
         "empty-room-direct-day",
+        "live-rooms-cache",
         "school-calendar-v1.json",
         "school-calendar-images"
     ]
@@ -1693,7 +1696,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.35"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.36"
     }
 }
 

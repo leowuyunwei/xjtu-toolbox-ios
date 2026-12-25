@@ -1537,6 +1537,7 @@ final class CampusAttendanceStore: ObservableObject {
 // MARK: - Views
 
 struct CampusAttendanceView: View {
+    @EnvironmentObject private var store: CampusStore
     @ObservedObject var attendanceStore: CampusAttendanceStore
     @State private var activeTab = 0
     @State private var recordFilter: RecordFilter = .all
@@ -1570,6 +1571,32 @@ struct CampusAttendanceView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 heroCard
+
+                NavigationLink(destination: CampusIclassfaceView(faceStore: store.iclassface)) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "faceid")
+                            .font(.title3)
+                            .foregroundStyle(.white)
+                            .frame(width: 42, height: 42)
+                            .background(Color.campusTeal, in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("快速人脸签到流水")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(Color.campusInk)
+                            Text("直查当日刷脸/刷卡原始记录，比结算考勤更快一步")
+                                .font(.caption)
+                                .foregroundStyle(Color.campusMuted)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.campusMuted)
+                    }
+                    .padding(14)
+                    .campusCard()
+                }
+                .buttonStyle(.plain)
 
                 if !attendanceStore.terms.isEmpty {
                     termSelectorStrip
