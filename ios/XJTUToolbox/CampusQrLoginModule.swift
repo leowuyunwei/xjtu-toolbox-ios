@@ -474,13 +474,7 @@ struct CampusQrLoginView: View {
     }
 
     private var accountDisplayName: String {
-        if let name = store.profile.profile?.name.nilIfBlank {
-            if let acct = store.savedAccountName?.nilIfBlank {
-                return "\(name)（\(acct)）"
-            }
-            return name
-        }
-        return store.savedAccountName?.nilIfBlank ?? "当前已登录校园账号"
+        store.savedAccountName?.nilIfBlank ?? "当前已登录校园账号"
     }
 
     var body: some View {

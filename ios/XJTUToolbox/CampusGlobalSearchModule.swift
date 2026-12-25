@@ -90,7 +90,7 @@ struct CampusGlobalSearchSheet: View {
         let q = trimmedQuery.lowercased()
         guard q.count >= 1 else { return [] }
         return Array(store.grades.filter {
-            $0.courseName.lowercased().contains(q) || $0.term.lowercased().contains(q)
+            $0.name.lowercased().contains(q) || $0.termCode.lowercased().contains(q)
         }.prefix(6))
     }
 
@@ -184,8 +184,12 @@ struct CampusGlobalSearchSheet: View {
                 PaymentBarcodeSheet(card: store.card)
             }
             .sheet(item: $selectedCourse) { course in
-                CourseDetailSheet(course: course, relatedChanges: store.scheduleChanges.filter { $0.courseName == course.name })
-                    .environmentObject(store)
+                CourseDetailSheet(
+                    course: course,
+                    scheduleChanges: store.scheduleChanges,
+                    lms: store.lms
+                )
+                .environmentObject(store)
             }
             .sheet(item: $webTarget) { target in
                 SharedSessionWebSheet(url: target.url, title: target.title)
@@ -406,8 +410,8 @@ struct CampusGlobalSearchSheet: View {
                     searchRow(
                         icon: "graduationcap.fill",
                         color: Color.campusPurple,
-                        title: g.courseName,
-                        subtitle: "\(g.term) · 成绩 \(g.score) · 绩点 \(String(format: "%.1f", g.points))"
+                        title: g.name,
+                        subtitle: "\(XjtuBellTime.displayTerm(g.termCode)) · 成绩 \(g.score) · 绩点 \(String(format: "%.1f", g.points))"
                     )
                 }
                 .buttonStyle(.plain)
