@@ -2246,7 +2246,6 @@ private struct SimpleSharedWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         private static let intranetOnlyHosts: Set<String> = [
-            "hello.xjtu.edu.cn",
             "kq.xjtu.edu.cn",
             "bk-kq.xjtu.edu.cn",
             "yjs-kq.xjtu.edu.cn",

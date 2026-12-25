@@ -708,7 +708,6 @@ final class CampusStore: ObservableObject {
     let venue = CampusVenueStore()
     let schoolCourse = CampusSchoolCourseStore()
     let studyArchive = StudyArchiveStore()
-    let profile = CampusProfileStore()
     let holidays = CampusHolidayStore()
     let reminders = CampusReminderStore()
     let liveActivity = CampusLiveActivityStore()
@@ -821,9 +820,6 @@ final class CampusStore: ObservableObject {
             await self?.api.attemptSilentCasRenewal() ?? false
         }
         schoolCourse.onAttemptSilentCasRenewal = { [weak self] in
-            await self?.api.attemptSilentCasRenewal() ?? false
-        }
-        profile.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
         }
         liveActivity.onAgendaDidExpire = { [weak self] in
@@ -1016,7 +1012,6 @@ final class CampusStore: ObservableObject {
             guard generation == authGeneration else { return }
             Task { await self.lms.refreshTodosSilently() }
             Task { await self.inbox.load(force: false) }
-            Task { await self.profile.load(force: false, silent: true) }
             Task { await self.syncTodayAttendanceAndAlerts(force: false) }
         case .loginRequired:
             isAuthenticated = false
@@ -1044,7 +1039,6 @@ final class CampusStore: ObservableObject {
             lastKeepAliveAt = Date()
             Task { await self.lms.refreshTodosSilently() }
             Task { await self.inbox.load(force: false) }
-            Task { await self.profile.load(force: false, silent: true) }
             Task { await self.syncTodayAttendanceAndAlerts(force: false) }
         }
     }
@@ -1072,7 +1066,6 @@ final class CampusStore: ObservableObject {
         textbook.resetForLogout()
         venue.resetForLogout()
         schoolCourse.resetForLogout()
-        profile.resetForLogout()
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
         courses = []
         grades = []
@@ -1183,7 +1176,6 @@ final class CampusStore: ObservableObject {
         if isAuthenticated {
             Task { await self.lms.refreshTodosSilently() }
             Task { await self.inbox.load(force: false) }
-            Task { await self.profile.load(force: false, silent: true) }
             Task { await self.syncTodayAttendanceAndAlerts(force: true) }
         }
     }

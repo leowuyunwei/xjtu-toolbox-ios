@@ -130,7 +130,11 @@ struct RootTabView: View {
 struct HomeView: View {
     @EnvironmentObject private var store: CampusStore
     @EnvironmentObject private var theme: ThemeStore
+    @StateObject private var shortcuts = HomeQuickShortcutsStore()
     @State private var showCreateEventSheet = false
+    @State private var showGlobalSearch = false
+    @State private var showPaySheet = false
+    @State private var showCustomizeShortcuts = false
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
     private let weekdayNames = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -197,20 +201,35 @@ struct HomeView: View {
                 }
 
                 HStack {
-                    SectionTitle(title: "校园服务", subtitle: "常用学习与生活")
+                    SectionTitle(title: "校园服务", subtitle: "长按或点右侧定制常用入口")
                     Spacer()
                     if store.isLoading { ProgressView().controlSize(.small) }
+                    Button {
+                        showCustomizeShortcuts = true
+                    } label: {
+                        Label("定制", systemImage: "slider.horizontal.3")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.campusBlue)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.campusBlue.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("定制首页快捷服务")
                 }
 
                 LazyVGrid(columns: columns, spacing: 12) {
-                    HomeServiceLink(title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, destination: AgendaView())
-                    HomeServiceLink(title: "图书馆选座", subtitle: "平面图选座与签到", icon: "chair.lounge.fill", color: Color.campusGreen, destination: LibraryView(library: store.library))
-                    HomeServiceLink(title: "思源学堂", subtitle: "作业截止与课程公告", icon: "book.pages.fill", color: Color.campusTeal, destination: LmsView(lms: store.lms))
-                    HomeServiceLink(title: "空闲教室", subtitle: "教学楼空闲时段", icon: "building.2.fill", color: Color.campusCourseBlue, destination: EmptyClassroomView(roomStore: store.emptyRoom))
-                    HomeServiceLink(title: "考试安排", subtitle: "考场座位与倒计时", icon: "pencil.and.list.clipboard", color: Color.campusPink, destination: ExamScheduleView())
-                    HomeServiceLink(title: "成绩与 GPA", subtitle: "成绩单与绩点均分", icon: "graduationcap.fill", color: Color.campusPurple, destination: GradeView())
-                    HomeServiceLink(title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, destination: SchoolCalendarView(calendarStore: store.calendar))
-                    HomeServiceLink(title: "校园卡", subtitle: "余额与近期流水", icon: "creditcard.fill", color: Color.campusOrange, destination: CampusCardView())
+                    ForEach(shortcuts.resolvedEntries) { entry in
+                        NavigationLink(destination: CampusToolCatalog.destinationView(for: entry.destination, store: store)) {
+                            HomeServiceCardLabel(
+                                title: entry.title,
+                                subtitle: entry.subtitle,
+                                icon: entry.icon,
+                                color: entry.color
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
 
                 SectionTitle(title: "学业速览", subtitle: "绩点与自习教室")
@@ -257,6 +276,16 @@ struct HomeView: View {
                 onDelete: nil
             )
         }
+        .sheet(isPresented: $showGlobalSearch) {
+            CampusGlobalSearchSheet()
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showPaySheet) {
+            PaymentBarcodeSheet(card: store.card)
+        }
+        .sheet(isPresented: $showCustomizeShortcuts) {
+            HomeServiceCustomizeSheet(shortcuts: shortcuts)
+        }
         .safeRefreshable { await store.refreshFromUserAction() }
         .background(Color.campusCanvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -284,17 +313,43 @@ struct HomeView: View {
                 .background(CampusTheme.glowColor(for: theme.phase).opacity(0.16), in: Capsule())
             }
             Spacer()
-            Button {
-                Task { await store.refreshFromUserAction() }
-            } label: {
-                Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(Color.campusInk)
-                    .padding(12)
-                    .background(Color.campusSurface, in: Circle())
+            HStack(spacing: 8) {
+                if store.isAuthenticated {
+                    Button {
+                        showPaySheet = true
+                    } label: {
+                        Image(systemName: "barcode.viewfinder")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(Color.campusOrange)
+                            .padding(11)
+                            .background(Color.campusSurface, in: Circle())
+                    }
+                    .accessibilityLabel("打开校园卡付款码")
+                }
+
+                Button {
+                    showGlobalSearch = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Color.campusInk)
+                        .padding(11)
+                        .background(Color.campusSurface, in: Circle())
+                }
+                .accessibilityLabel("全局搜索")
+
+                Button {
+                    Task { await store.refreshFromUserAction() }
+                } label: {
+                    Image(systemName: store.isLoading ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Color.campusInk)
+                        .padding(11)
+                        .background(Color.campusSurface, in: Circle())
+                }
+                .disabled(store.isLoading)
+                .accessibilityLabel("刷新校园数据")
             }
-            .disabled(store.isLoading)
-            .accessibilityLabel("刷新校园数据")
         }
     }
 
@@ -952,45 +1007,48 @@ struct HomeLibraryActiveCard: View {
     }
 }
 
-struct ToolsView: View {
-    @EnvironmentObject private var store: CampusStore
-    @State private var searchText = ""
-    private let columns = [GridItem(.flexible()), GridItem(.flexible())]
+enum ToolSection: String, CaseIterable, Identifiable {
+    case academic = "学业与教务"
+    case life = "校园生活与服务"
+    case wellness = "心栖一隅 · 情绪舒缓"
 
-    private enum ToolSection: String, CaseIterable, Identifiable {
-        case academic = "学业与教务"
-        case life = "校园生活与服务"
-        case wellness = "心栖一隅 · 情绪舒缓"
+    var id: String { rawValue }
 
-        var id: String { rawValue }
-
-        var subtitle: String {
-            switch self {
-            case .academic: return "课表·成绩·考试·资料·评教"
-            case .life: return "选座·场馆·校车·扫码·活动"
-            case .wellness: return "照顾好学习之外的心情与休息"
-            }
+    var subtitle: String {
+        switch self {
+        case .academic: return "课表·成绩·考试·资料·评教"
+        case .life: return "选座·场馆·校车·扫码·活动"
+        case .wellness: return "照顾好学习之外的心情与休息"
         }
     }
+}
 
-    private enum ToolDestination: Hashable {
-        case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, termReport, transcript, attendance, degree, textbook, studyArchive, evaluation, faculty
-        case library, venue, card, inbox, activities, fitness, calendar, reminders, dynamicIsland, campusMap, bus, yellowPage, qrLogin, webvpn
-        case breathing, moodJournal, mindfulFocus, comfortNote
-    }
+enum ToolDestination: String, Hashable, CaseIterable, Identifiable {
+    case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, termReport, transcript, attendance, degree, textbook, studyArchive, evaluation, faculty
+    case library, venue, card, inbox, activities, fitness, calendar, reminders, dynamicIsland, campusMap, bus, yellowPage, qrLogin, webvpn
+    case breathing, moodJournal, mindfulFocus, comfortNote
 
-    private struct ToolEntry: Identifiable {
-        var id: ToolDestination { destination }
-        let section: ToolSection
-        let title: String
-        let subtitle: String
-        let icon: String
-        let color: Color
-        let keywords: String
-        let destination: ToolDestination
-    }
+    var id: String { rawValue }
+}
 
-    private static let catalog: [ToolEntry] = [
+struct ToolEntry: Identifiable {
+    var id: ToolDestination { destination }
+    let section: ToolSection
+    let title: String
+    let subtitle: String
+    let icon: String
+    let color: Color
+    let keywords: String
+    let destination: ToolDestination
+}
+
+enum CampusToolCatalog {
+    static let defaultHomePinned: [ToolDestination] = [
+        .agenda, .library, .lms, .emptyRoom,
+        .exams, .grades, .calendar, .card
+    ]
+
+    static let all: [ToolEntry] = [
         ToolEntry(section: .academic, title: "我的日程", subtitle: "课程·考试·自建日程", icon: "calendar.badge.plus", color: Color.campusBlue, keywords: "agenda todo 事件 安排", destination: .agenda),
         ToolEntry(section: .academic, title: "我的课表", subtitle: "全学期周次浏览", icon: "calendar", color: Color.campusBlue, keywords: "timetable course 周课表", destination: .schedule),
         ToolEntry(section: .academic, title: "全校课表", subtitle: "全校开课与蹭课检索", icon: "text.magnifyingglass", color: Color.campusBlue, keywords: "通识 公选 蹭课 教室 教师", destination: .schoolCourse),
@@ -1028,9 +1086,189 @@ struct ToolsView: View {
         ToolEntry(section: .wellness, title: "交大解忧签", subtitle: "校园暖心寄语收藏", icon: "sparkles", color: Color.campusPink, keywords: "鼓励 签文 温暖", destination: .comfortNote)
     ]
 
+    static func entry(for destination: ToolDestination) -> ToolEntry? {
+        all.first { $0.destination == destination }
+    }
+
+    @MainActor @ViewBuilder
+    static func destinationView(for dest: ToolDestination, store: CampusStore) -> some View {
+        switch dest {
+        case .agenda: AgendaView()
+        case .schedule: ScheduleView()
+        case .schoolCourse: SchoolCourseSearchView(courseStore: store.schoolCourse)
+        case .lms: LmsView(lms: store.lms)
+        case .emptyRoom: EmptyClassroomView(roomStore: store.emptyRoom)
+        case .exams: ExamScheduleView()
+        case .grades: GradeView()
+        case .termReport: CampusTermReportView()
+        case .transcript: TranscriptGeneratorView(transcriptStore: store.transcript)
+        case .attendance: CampusAttendanceView(attendanceStore: store.attendance)
+        case .degree: DegreeAuditView(degreeStore: store.degree)
+        case .textbook: CampusTextbookView(textbookStore: store.textbook)
+        case .studyArchive: StudyArchiveView(archiveStore: store.studyArchive)
+        case .evaluation: CourseEvaluationView(evalStore: store.evaluation)
+        case .faculty: FacultySearchView(facultyStore: store.faculty)
+        case .library: LibraryView(library: store.library)
+        case .venue: CampusVenueView(venueStore: store.venue)
+        case .card: CampusCardView()
+        case .inbox: CampusInboxView(inboxStore: store.inbox)
+        case .activities: CampusActivitiesView(activityStore: store.activities)
+        case .fitness: FitnessScoreView(fitnessStore: store.fitness)
+        case .calendar: SchoolCalendarView(calendarStore: store.calendar)
+        case .reminders: CampusReminderSettingsView()
+        case .dynamicIsland: CampusDynamicIslandView()
+        case .campusMap: CampusMapView()
+        case .bus: CampusBusView(busStore: store.bus)
+        case .yellowPage: CampusYellowPageView(store: store.yellowPage)
+        case .qrLogin: CampusQrLoginView()
+        case .webvpn: WebVPNToolView()
+        case .breathing: BreathingSpaceView()
+        case .moodJournal: MoodJournalView()
+        case .mindfulFocus: MindfulFocusView()
+        case .comfortNote: CampusComfortNoteView()
+        }
+    }
+}
+
+@MainActor
+final class HomeQuickShortcutsStore: ObservableObject {
+    private static let key = "campus.home.pinnedTools.v1"
+    static let maxCount = 8
+
+    @Published var pinned: [ToolDestination] {
+        didSet {
+            UserDefaults.standard.set(pinned.map(\.rawValue), forKey: Self.key)
+        }
+    }
+
+    init() {
+        if let raw = UserDefaults.standard.stringArray(forKey: Self.key) {
+            let parsed = raw.compactMap { ToolDestination(rawValue: $0) }
+            pinned = parsed.isEmpty ? CampusToolCatalog.defaultHomePinned : Array(parsed.prefix(Self.maxCount))
+        } else {
+            pinned = CampusToolCatalog.defaultHomePinned
+        }
+    }
+
+    var resolvedEntries: [ToolEntry] {
+        let list = pinned.compactMap { CampusToolCatalog.entry(for: $0) }
+        return list.isEmpty ? CampusToolCatalog.defaultHomePinned.compactMap { CampusToolCatalog.entry(for: $0) } : list
+    }
+
+    func toggle(_ dest: ToolDestination) {
+        if let idx = pinned.firstIndex(of: dest) {
+            guard pinned.count > 2 else { return }
+            pinned.remove(at: idx)
+        } else if pinned.count < Self.maxCount {
+            pinned.append(dest)
+        }
+    }
+
+    func moveUp(_ dest: ToolDestination) {
+        guard let idx = pinned.firstIndex(of: dest), idx > 0 else { return }
+        pinned.swapAt(idx, idx - 1)
+    }
+
+    func resetToDefault() {
+        pinned = CampusToolCatalog.defaultHomePinned
+    }
+}
+
+private struct HomeServiceCustomizeSheet: View {
+    @ObservedObject var shortcuts: HomeQuickShortcutsStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("已固定到首页（\(shortcuts.pinned.count)/\(HomeQuickShortcutsStore.maxCount)）") {
+                    ForEach(shortcuts.pinned) { dest in
+                        if let entry = CampusToolCatalog.entry(for: dest) {
+                            HStack(spacing: 12) {
+                                Image(systemName: entry.icon)
+                                    .foregroundStyle(entry.color)
+                                    .frame(width: 24)
+                                Text(entry.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                if shortcuts.pinned.first != dest {
+                                    Button {
+                                        shortcuts.moveUp(dest)
+                                    } label: {
+                                        Image(systemName: "arrow.up.circle")
+                                            .foregroundStyle(Color.campusBlue)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("上移\(entry.title)")
+                                }
+                                Button {
+                                    shortcuts.toggle(dest)
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .foregroundStyle(shortcuts.pinned.count > 2 ? Color.campusPink : Color.campusMuted.opacity(0.4))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(shortcuts.pinned.count <= 2)
+                                .accessibilityLabel("移除\(entry.title)")
+                            }
+                        }
+                    }
+                }
+
+                ForEach(ToolSection.allCases) { section in
+                    let available = CampusToolCatalog.all.filter { $0.section == section && !shortcuts.pinned.contains($0.destination) }
+                    if !available.isEmpty {
+                        Section(section.rawValue) {
+                            ForEach(available) { entry in
+                                Button {
+                                    shortcuts.toggle(entry.destination)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: entry.icon)
+                                            .foregroundStyle(entry.color)
+                                            .frame(width: 24)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.title)
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(Color.campusInk)
+                                            Text(entry.subtitle)
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.campusMuted)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "plus.circle.fill")
+                                            .foregroundStyle(shortcuts.pinned.count < HomeQuickShortcutsStore.maxCount ? Color.campusGreen : Color.campusMuted.opacity(0.4))
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(shortcuts.pinned.count >= HomeQuickShortcutsStore.maxCount)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("定制首页服务")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("恢复默认") { shortcuts.resetToDefault() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct ToolsView: View {
+    @EnvironmentObject private var store: CampusStore
+    @State private var searchText = ""
+    private let columns = [GridItem(.flexible()), GridItem(.flexible())]
+
     private func entries(in section: ToolSection) -> [ToolEntry] {
         let kw = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return Self.catalog.filter { entry in
+        return CampusToolCatalog.all.filter { entry in
             guard entry.section == section else { return false }
             if kw.isEmpty { return true }
             return entry.title.lowercased().contains(kw)
@@ -1082,7 +1320,7 @@ struct ToolsView: View {
                             SectionTitle(title: section.rawValue, subtitle: section.subtitle)
                             LazyVGrid(columns: columns, spacing: 13) {
                                 ForEach(sectionItems) { item in
-                                    NavigationLink(destination: destinationView(for: item.destination)) {
+                                    NavigationLink(destination: CampusToolCatalog.destinationView(for: item.destination, store: store)) {
                                         toolCardLabel(item)
                                     }
                                     .buttonStyle(.plain)
@@ -1122,44 +1360,90 @@ struct ToolsView: View {
         .padding(14)
         .campusCard()
     }
+}
 
-    @ViewBuilder
-    private func destinationView(for dest: ToolDestination) -> some View {
-        switch dest {
-        case .agenda: AgendaView()
-        case .schedule: ScheduleView()
-        case .schoolCourse: SchoolCourseSearchView(courseStore: store.schoolCourse)
-        case .lms: LmsView(lms: store.lms)
-        case .emptyRoom: EmptyClassroomView(roomStore: store.emptyRoom)
-        case .exams: ExamScheduleView()
-        case .grades: GradeView()
-        case .termReport: CampusTermReportView()
-        case .transcript: TranscriptGeneratorView(transcriptStore: store.transcript)
-        case .attendance: CampusAttendanceView(attendanceStore: store.attendance)
-        case .degree: DegreeAuditView(degreeStore: store.degree)
-        case .textbook: CampusTextbookView(textbookStore: store.textbook)
-        case .studyArchive: StudyArchiveView(archiveStore: store.studyArchive)
-        case .evaluation: CourseEvaluationView(evalStore: store.evaluation)
-        case .faculty: FacultySearchView(facultyStore: store.faculty)
-        case .library: LibraryView(library: store.library)
-        case .venue: CampusVenueView(venueStore: store.venue)
-        case .card: CampusCardView()
-        case .inbox: CampusInboxView(inboxStore: store.inbox)
-        case .activities: CampusActivitiesView(activityStore: store.activities)
-        case .fitness: FitnessScoreView(fitnessStore: store.fitness)
-        case .calendar: SchoolCalendarView(calendarStore: store.calendar)
-        case .reminders: CampusReminderSettingsView()
-        case .dynamicIsland: CampusDynamicIslandView()
-        case .campusMap: CampusMapView()
-        case .bus: CampusBusView(busStore: store.bus)
-        case .yellowPage: CampusYellowPageView(store: store.yellowPage)
-        case .qrLogin: CampusQrLoginView()
-        case .webvpn: WebVPNToolView()
-        case .breathing: BreathingSpaceView()
-        case .moodJournal: MoodJournalView()
-        case .mindfulFocus: MindfulFocusView()
-        case .comfortNote: CampusComfortNoteView()
+private struct CampusAccountHeaderCard: View {
+    @Binding var showLogoutConfirm: Bool
+    @EnvironmentObject private var store: CampusStore
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image("AppLogo")
+                .resizable()
+                .scaledToFill()
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
+
+            Text(store.isAuthenticated ? "校园账号已连接" : "尚未登录校园账号")
+                .font(.title2.bold())
+                .foregroundStyle(Color.campusInk)
+
+            Text(displaySubtitle)
+                .font(.subheadline)
+                .foregroundStyle(Color.campusMuted)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+
+            if store.isAuthenticated {
+                HStack(spacing: 8) {
+                    badge(store.displayTermName, color: Color.campusTeal)
+                    badge(store.currentWeekLabel, color: Color.campusBlue)
+                    if store.hasAutoReloginEnabled {
+                        badge("长期登录", color: Color.campusGreen)
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button { store.loginRequest = .jwxt } label: {
+                    Label(store.isAuthenticated ? "切换或重登" : "登录校园账号", systemImage: "person.badge.key.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(Color.campusBlue, in: Capsule())
+                }
+                if store.isAuthenticated || store.savedAccountName != nil {
+                    Button { showLogoutConfirm = true } label: {
+                        Text("退出登录")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.campusPink)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(Color.campusPink.opacity(0.10), in: Capsule())
+                    }
+                }
+            }
+
+            Button { store.loginRequest = .campusCard } label: {
+                Label(store.isCardPortalConnected ? "继续查看校园卡" : "打开校园卡网页", systemImage: "creditcard")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.campusBlue)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.campusBlue.opacity(0.08), in: Capsule())
+            }
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 26)
+        .campusCard()
+    }
+
+    private var displaySubtitle: String {
+        if let acct = store.savedAccountName, !acct.isEmpty {
+            return store.hasAutoReloginEnabled ? "\(acct) · 长期登录已开启" : acct
+        }
+        return store.isAuthenticated ? "西安交通大学统一身份认证" : "登录后同步课表、成绩、考勤与校园卡"
+    }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.12), in: Capsule())
     }
 }
 
@@ -1174,21 +1458,11 @@ struct ProfileView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                StudentProfileHeaderCard(profileStore: store.profile, showLogoutConfirm: $showLogoutConfirm)
+                CampusAccountHeaderCard(showLogoutConfirm: $showLogoutConfirm)
 
                 AppearanceSettingsCard()
 
                 VStack(spacing: 0) {
-                    NavigationLink(destination: CampusStudentArchiveDetailView(profileStore: store.profile)) {
-                        let summary = store.profile.profile?.affiliationSummary ?? ""
-                        ProfileRow(
-                            icon: "person.text.rectangle.fill",
-                            title: "学籍档案与辅导员",
-                            detail: summary.isEmpty ? "查看书院、学院、班级与导师联系方式" : summary,
-                            showsChevron: true
-                        )
-                    }
-                    Divider().padding(.leading, 56)
                     ProfileRow(icon: "calendar", title: "教务信息", detail: store.isAuthenticated ? "已同步课表、成绩与考试" : "尚未登录")
                     Divider().padding(.leading, 56)
                     NavigationLink(destination: LmsView(lms: store.lms)) {
@@ -1249,9 +1523,6 @@ struct ProfileView: View {
         }
         .safeRefreshable {
             await store.refreshFromUserAction()
-            if store.isAuthenticated {
-                await store.profile.load(force: true, silent: false)
-            }
             refreshCacheSize()
         }
         .background(Color.campusCanvas.ignoresSafeArea())
@@ -1259,9 +1530,6 @@ struct ProfileView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             refreshCacheSize()
-            if store.isAuthenticated {
-                await store.profile.load(force: false, silent: true)
-            }
         }
         .alert("清理临时缓存", isPresented: $showClearCacheConfirm) {
             Button("取消", role: .cancel) {}
@@ -1423,7 +1691,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.33"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.34"
     }
 }
 
@@ -1753,6 +2021,30 @@ struct SummaryTile: View {
     }
 }
 
+struct HomeServiceCardLabel: View {
+    let title: String
+    let subtitle: String
+    let icon: String
+    let color: Color
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 42, height: 42)
+                .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 13))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.campusInk).lineLimit(1)
+                Text(subtitle).font(.caption2).foregroundStyle(Color.campusMuted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .padding(14)
+        .campusCard()
+    }
+}
+
 struct HomeServiceLink<Destination: View>: View {
     let title: String
     let subtitle: String
@@ -1761,21 +2053,7 @@ struct HomeServiceLink<Destination: View>: View {
     let destination: Destination
     var body: some View {
         NavigationLink(destination: destination) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(color)
-                    .frame(width: 42, height: 42)
-                    .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 13))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.campusInk)
-                    Text(subtitle).font(.caption2).foregroundStyle(Color.campusMuted).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
-            .padding(14)
-            .campusCard()
+            HomeServiceCardLabel(title: title, subtitle: subtitle, icon: icon, color: color)
         }
         .buttonStyle(.plain)
     }
