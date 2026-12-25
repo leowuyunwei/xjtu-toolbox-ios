@@ -273,6 +273,11 @@ final class ThemeStore: ObservableObject {
             apply()
         }
     }
+    @Published var schedulePalette: SchedulePaletteStyle {
+        didSet {
+            UserDefaults.standard.set(schedulePalette.rawValue, forKey: SchedulePaletteStyle.storageKey)
+        }
+    }
 
     private static let preferenceKey = "campus.appearance.v1"
     private var tickTask: Task<Void, Never>?
@@ -280,6 +285,7 @@ final class ThemeStore: ObservableObject {
     init() {
         let raw = UserDefaults.standard.string(forKey: Self.preferenceKey) ?? AppearancePreference.auto.rawValue
         preference = AppearancePreference(rawValue: raw) ?? .auto
+        schedulePalette = SchedulePaletteStyle.current
         startTicking()
     }
 

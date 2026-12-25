@@ -4,6 +4,9 @@ private enum CampusDeepLinkDestination: String, Identifiable {
     case agenda
     case focus
     case library
+    case pay
+    case map
+    case attendance
 
     var id: String { rawValue }
 }
@@ -84,37 +87,45 @@ struct RootTabView: View {
         .onOpenURL { url in
             guard url.scheme?.lowercased() == "xjtu-toolbox" else { return }
             let target = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
-            switch target {
-            case "agenda":
-                activeDeepLink = .agenda
-            case "focus":
-                activeDeepLink = .focus
-            case "library":
-                activeDeepLink = .library
-            default:
-                break
+            handleDeepLink(target)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .campusOpenDeepLink)) { note in
+            if let target = note.object as? String {
+                handleDeepLink(target.lowercased())
             }
         }
         .sheet(item: $activeDeepLink) { dest in
-            NavigationStack {
-                Group {
-                    switch dest {
-                    case .agenda:
-                        AgendaView()
-                    case .focus:
-                        MindfulFocusView()
-                    case .library:
-                        LibraryView(library: store.library)
+            if dest == .pay {
+                PaymentBarcodeSheet(card: store.card)
+                    .environmentObject(store)
+                    .environmentObject(theme)
+            } else {
+                NavigationStack {
+                    Group {
+                        switch dest {
+                        case .agenda:
+                            AgendaView()
+                        case .focus:
+                            MindfulFocusView()
+                        case .library:
+                            LibraryView(library: store.library)
+                        case .map:
+                            CampusMapView()
+                        case .attendance:
+                            CampusAttendanceView(attendanceStore: store.attendance)
+                        case .pay:
+                            EmptyView()
+                        }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("完成") { activeDeepLink = nil }
+                        }
                     }
                 }
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("完成") { activeDeepLink = nil }
-                    }
-                }
+                .environmentObject(store)
+                .environmentObject(theme)
             }
-            .environmentObject(store)
-            .environmentObject(theme)
         }
         .onChange(of: scenePhase) { _, newPhase in
             store.handleScenePhaseChange(newPhase)
@@ -124,6 +135,25 @@ struct RootTabView: View {
         .onChange(of: theme.phase) { _, _ in theme.apply() }
         .preferredColorScheme(theme.preferredColorScheme)
         .tint(CampusTheme.accentColor(for: theme.phase))
+    }
+
+    private func handleDeepLink(_ rawTarget: String) {
+        switch rawTarget {
+        case "agenda":
+            activeDeepLink = .agenda
+        case "focus":
+            activeDeepLink = .focus
+        case "library":
+            activeDeepLink = .library
+        case "pay":
+            activeDeepLink = .pay
+        case "map":
+            activeDeepLink = .map
+        case "attendance":
+            activeDeepLink = .attendance
+        default:
+            break
+        }
     }
 }
 
@@ -672,6 +702,7 @@ private struct HomeCampusInboxCard: View {
 
 struct ScheduleView: View {
     @EnvironmentObject private var store: CampusStore
+    @EnvironmentObject private var theme: ThemeStore
     @AppStorage("campus.scheduleViewMode.v1") private var viewMode: Int = 0
     @State private var weekday = ExamCountdown.campusCalendar.component(.weekday, from: .now).mapToMondayFirst
     @State private var selectedWeek: Int?
@@ -871,6 +902,7 @@ struct ScheduleView: View {
                             holidays: store.holidays.holidays,
                             onSelectCourse: { selectedCourse = $0 }
                         )
+                        .id(theme.schedulePalette)
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 36)
                                 .onEnded { value in
@@ -898,6 +930,7 @@ struct ScheduleView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    .id(theme.schedulePalette)
                 }
 
                 if let message = store.statusMessage {
@@ -941,6 +974,23 @@ struct ScheduleView: View {
                     }
                     .disabled(store.courses.isEmpty && store.exams.isEmpty)
                     .accessibilityLabel("导出 ICS 日历")
+
+                    Menu {
+                        ForEach(SchedulePaletteStyle.allCases) { style in
+                            Button {
+                                theme.schedulePalette = style
+                            } label: {
+                                if theme.schedulePalette == style {
+                                    Label(style.label, systemImage: "checkmark")
+                                } else {
+                                    Text(style.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "paintpalette")
+                    }
+                    .accessibilityLabel("切换课表色板")
 
                     NavigationLink(destination: AgendaView()) {
                         Label("日程", systemImage: "list.bullet.rectangle.portrait")
@@ -1025,7 +1075,7 @@ enum ToolSection: String, CaseIterable, Identifiable {
 
 enum ToolDestination: String, Hashable, CaseIterable, Identifiable {
     case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, termReport, transcript, attendance, iclassface, degree, textbook, studyArchive, evaluation, faculty
-    case library, venue, card, coupon, inbox, activities, fitness, calendar, reminders, dynamicIsland, campusMap, bus, yellowPage, downloads, qrLogin, webvpn
+    case library, venue, card, coupon, inbox, activities, fitness, calendar, reminders, dynamicIsland, shortcuts, campusMap, bus, yellowPage, downloads, qrLogin, webvpn
     case breathing, moodJournal, mindfulFocus, comfortNote, gpa2048
 
     var id: String { rawValue }
@@ -1076,6 +1126,7 @@ enum CampusToolCatalog {
         ToolEntry(section: .life, title: "校历与作息", subtitle: "学期进度与节假日", icon: "calendar.badge.clock", color: Color.campusGreen, keywords: "放假 作息 时间表 原图", destination: .calendar),
         ToolEntry(section: .life, title: "智能提醒", subtitle: "课前·考试·DDL 本地通知", icon: "bell.and.waves.left.and.right.fill", color: Color.campusOrange, keywords: "提醒 通知 闹钟 ddl 课前 考前", destination: .reminders),
         ToolEntry(section: .life, title: "灵动岛", subtitle: "课程·专注·选座实时活动", icon: "dot.radiowaves.left.and.right", color: Color.campusBlue, keywords: "live activity 锁屏 实时活动 上岛", destination: .dynamicIsland),
+        ToolEntry(section: .life, title: "Siri 与快捷指令", subtitle: "语音查课与操作按钮直达", icon: "mic.fill", color: Color.campusPurple, keywords: "siri 快捷指令 shortcuts 语音 操作按钮", destination: .shortcuts),
         ToolEntry(section: .life, title: "校园地图", subtitle: "四校区建筑·食堂·步行导航", icon: "map.fill", color: Color.campusTeal, keywords: "导航 教学楼 食堂 图书馆 创新港 兴庆 雁塔 曲江", destination: .campusMap),
         ToolEntry(section: .life, title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, keywords: "班车 创新港 兴庆 雁塔", destination: .bus),
         ToolEntry(section: .life, title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, keywords: "电话 部门 办公", destination: .yellowPage),
@@ -1123,6 +1174,7 @@ enum CampusToolCatalog {
         case .calendar: SchoolCalendarView(calendarStore: store.calendar)
         case .reminders: CampusReminderSettingsView()
         case .dynamicIsland: CampusDynamicIslandView()
+        case .shortcuts: CampusShortcutsGuideView()
         case .campusMap: CampusMapView()
         case .bus: CampusBusView(busStore: store.bus)
         case .yellowPage: CampusYellowPageView(store: store.yellowPage)
@@ -1489,6 +1541,10 @@ struct ProfileView: View {
                         ProfileRow(icon: "dot.radiowaves.left.and.right", title: "灵动岛与实时活动", detail: "课程倒计时、白噪音专注与图书馆座位上岛", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
+                    NavigationLink(destination: CampusShortcutsGuideView()) {
+                        ProfileRow(icon: "mic.fill", title: "Siri 与快捷指令", detail: "语音查下一节课、操作按钮直达付款码/地图/选座", showsChevron: true)
+                    }
+                    Divider().padding(.leading, 56)
                     NavigationLink(destination: CampusTermReportView()) {
                         ProfileRow(icon: "doc.text.image.fill", title: "学期学业报告", detail: "汇总学期绩点、课表节奏与校园足迹海报", showsChevron: true)
                     }
@@ -1696,6 +1752,30 @@ private struct AppearanceSettingsCard: View {
             Text(theme.appliedStyleDescription)
                 .font(.caption2)
                 .foregroundStyle(Color.campusMuted)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("课表色板")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.campusInk)
+
+                Picker("课表色板", selection: $theme.schedulePalette) {
+                    ForEach(SchedulePaletteStyle.allCases) { style in
+                        Text(style.label).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                HStack(spacing: 6) {
+                    ForEach(Array(theme.schedulePalette.colors.enumerated()), id: \.offset) { _, color in
+                        Circle()
+                            .fill(color)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 16)
+                    }
+                }
+            }
         }
         .padding(16)
         .campusCard()
@@ -1704,7 +1784,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.37"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.38"
     }
 }
 
@@ -1960,7 +2040,7 @@ struct AboutView: View {
                     Text("关于应用")
                         .font(.headline)
                         .foregroundStyle(Color.campusInk)
-                    Text("陪伴交大日常的校园助手，整合课表日程/节假日/智能提醒、灵动岛与锁屏实时活动、教务处原图校历、四校区离线地图与步行导航、学期学业报告、全校开课与培养方案、电子成绩单、课程考勤、教材与学辅资料库、成绩分项与绩点模拟、图书馆选座与体育场馆、思源学堂、校园卡/消费洞察与干饭人账单、电脑扫码登录、评教体测、校园消息活动及情绪舒缓空间。")
+                    Text("陪伴交大日常的校园助手，整合全局超级搜索与首页快捷服务定制、Siri 与快捷指令、课表色板自定义、课表日程/节假日/智能提醒、灵动岛与锁屏实时活动、教务处原图校历、四校区离线地图与步行导航、学期学业报告、全校开课与培养方案、电子成绩单、课程考勤与人脸签到流水、教材与学辅资料库、离线文件中心、成绩分项与绩点模拟、智慧教室实时人数与空闲教室、图书馆选座与体育场馆、思源学堂、校园卡/加餐券/消费洞察与干饭人账单、校车黄页、电脑扫码登录、评教体测、校园消息活动、西交 GPA 2048 及情绪舒缓空间。")
                         .font(.subheadline)
                         .foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)

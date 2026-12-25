@@ -12,6 +12,80 @@ enum LoginTarget: String, Identifiable, Hashable, CaseIterable {
     var id: String { rawValue }
 }
 
+enum SchedulePaletteStyle: String, CaseIterable, Identifiable {
+    case classic
+    case morandi
+    case pastel
+    case vivid
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .classic: "经典交大"
+        case .morandi: "莫兰迪"
+        case .pastel: "马卡龙"
+        case .vivid: "高对比"
+        }
+    }
+
+    static let storageKey = "campus.schedulePalette.v1"
+
+    static var current: SchedulePaletteStyle {
+        let raw = UserDefaults.standard.string(forKey: storageKey) ?? ""
+        return SchedulePaletteStyle(rawValue: raw) ?? .classic
+    }
+
+    var colors: [Color] {
+        switch self {
+        case .classic:
+            return [
+                Color.campusCourseBlue,
+                Color.campusTeal,
+                Color.campusPurple,
+                Color.campusGreen,
+                Color.campusOrange,
+                Color.campusPink,
+                Color.campusSage,
+                Color(red: 0.35, green: 0.45, blue: 0.85)
+            ]
+        case .morandi:
+            return [
+                Color(red: 0.48, green: 0.56, blue: 0.66),
+                Color(red: 0.53, green: 0.63, blue: 0.61),
+                Color(red: 0.62, green: 0.55, blue: 0.65),
+                Color(red: 0.58, green: 0.65, blue: 0.55),
+                Color(red: 0.74, green: 0.60, blue: 0.51),
+                Color(red: 0.73, green: 0.55, blue: 0.57),
+                Color(red: 0.55, green: 0.61, blue: 0.60),
+                Color(red: 0.64, green: 0.61, blue: 0.52)
+            ]
+        case .pastel:
+            return [
+                Color(red: 0.39, green: 0.62, blue: 0.94),
+                Color(red: 0.34, green: 0.74, blue: 0.72),
+                Color(red: 0.67, green: 0.54, blue: 0.92),
+                Color(red: 0.45, green: 0.78, blue: 0.58),
+                Color(red: 0.96, green: 0.64, blue: 0.40),
+                Color(red: 0.93, green: 0.52, blue: 0.66),
+                Color(red: 0.56, green: 0.76, blue: 0.68),
+                Color(red: 0.91, green: 0.72, blue: 0.34)
+            ]
+        case .vivid:
+            return [
+                Color(red: 0.08, green: 0.34, blue: 0.88),
+                Color(red: 0.02, green: 0.58, blue: 0.56),
+                Color(red: 0.50, green: 0.16, blue: 0.86),
+                Color(red: 0.10, green: 0.60, blue: 0.28),
+                Color(red: 0.92, green: 0.40, blue: 0.06),
+                Color(red: 0.86, green: 0.16, blue: 0.44),
+                Color(red: 0.16, green: 0.46, blue: 0.74),
+                Color(red: 0.72, green: 0.48, blue: 0.04)
+            ]
+        }
+    }
+}
+
 struct Course: Identifiable, Codable, Equatable {
     var id: String { "\(termCode)-\(weekday)-\(start)-\(end)-\(name)-\(room)-\(teacher)-\(weekBits)-\(weeksText)" }
     let name: String
@@ -131,17 +205,6 @@ struct Course: Identifiable, Codable, Equatable {
         return Self.weeks(from: weeksText).filter { (1...maxWeek).contains($0) }.sorted()
     }
 
-    private static let coursePalette: [Color] = [
-        Color.campusCourseBlue,
-        Color.campusTeal,
-        Color.campusPurple,
-        Color.campusGreen,
-        Color.campusOrange,
-        Color.campusPink,
-        Color.campusSage,
-        Color(red: 0.35, green: 0.45, blue: 0.85)
-    ]
-
     var color: Color {
         let key = courseCode.isEmpty ? name : courseCode
         var hash: UInt64 = 14695981039346656037
@@ -149,8 +212,9 @@ struct Course: Identifiable, Codable, Equatable {
             hash ^= UInt64(byte)
             hash &*= 1099511628211
         }
-        let idx = Int(hash % UInt64(Self.coursePalette.count))
-        return Self.coursePalette[idx]
+        let palette = SchedulePaletteStyle.current.colors
+        let idx = Int(hash % UInt64(palette.count))
+        return palette[idx]
     }
 }
 
@@ -600,7 +664,7 @@ struct UnscheduledCourse: Identifiable, Codable, Equatable {
     let credits: String
 }
 
-private struct CampusCachedSnapshot: Codable {
+struct CampusCachedSnapshot: Codable {
     let courses: [Course]
     let grades: [Grade]
     let exams: [Exam]
