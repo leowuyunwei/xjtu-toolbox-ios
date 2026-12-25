@@ -1025,7 +1025,7 @@ enum ToolSection: String, CaseIterable, Identifiable {
 
 enum ToolDestination: String, Hashable, CaseIterable, Identifiable {
     case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, termReport, transcript, attendance, degree, textbook, studyArchive, evaluation, faculty
-    case library, venue, card, inbox, activities, fitness, calendar, reminders, dynamicIsland, campusMap, bus, yellowPage, qrLogin, webvpn
+    case library, venue, card, coupon, inbox, activities, fitness, calendar, reminders, dynamicIsland, campusMap, bus, yellowPage, qrLogin, webvpn
     case breathing, moodJournal, mindfulFocus, comfortNote
 
     var id: String { rawValue }
@@ -1068,6 +1068,7 @@ enum CampusToolCatalog {
         ToolEntry(section: .life, title: "图书馆选座", subtitle: "三校区平面图与签到", icon: "chair.lounge.fill", color: Color.campusGreen, keywords: "seat 座位 预约 扫码", destination: .library),
         ToolEntry(section: .life, title: "体育场馆", subtitle: "余位查询·订场·订单", icon: "sportscourt.fill", color: Color.campusGreen, keywords: "羽毛球 乒乓球 篮球 网球 预约", destination: .venue),
         ToolEntry(section: .life, title: "校园卡", subtitle: "余额·流水·付款码", icon: "creditcard.fill", color: Color.campusOrange, keywords: "一卡通 饭卡 食堂 付款", destination: .card),
+        ToolEntry(section: .life, title: "加餐券", subtitle: "领取与查看校园餐补券", icon: "ticket.fill", color: Color.campusOrange, keywords: "餐券 餐补 优惠券 补贴 食堂 领券", destination: .coupon),
         ToolEntry(section: .life, title: "校园消息", subtitle: "一网通办待办与通知", icon: "bell.badge.fill", color: Color.campusPurple, keywords: "ywtb 通知 待办 预约", destination: .inbox),
         ToolEntry(section: .life, title: "校园活动", subtitle: "智慧社区报名与签到", icon: "sparkles.rectangle.stack.fill", color: Color.campusGreen, keywords: "报名 签到 积分 证明", destination: .activities),
         ToolEntry(section: .life, title: "体测成绩", subtitle: "年度体质健康明细", icon: "figure.run", color: Color.campusGreen, keywords: "体测 体育 成绩", destination: .fitness),
@@ -1111,6 +1112,7 @@ enum CampusToolCatalog {
         case .library: LibraryView(library: store.library)
         case .venue: CampusVenueView(venueStore: store.venue)
         case .card: CampusCardView()
+        case .coupon: CampusCouponView(couponStore: store.coupon)
         case .inbox: CampusInboxView(inboxStore: store.inbox)
         case .activities: CampusActivitiesView(activityStore: store.activities)
         case .fitness: FitnessScoreView(fitnessStore: store.fitness)
@@ -1691,7 +1693,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.34"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.35"
     }
 }
 

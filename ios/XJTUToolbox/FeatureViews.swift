@@ -553,6 +553,32 @@ private struct CampusCardContentView: View {
                         .campusCard()
                     }
                     .buttonStyle(.plain)
+
+                    NavigationLink(destination: CampusCouponView(couponStore: store.coupon)) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "ticket.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                                .frame(width: 42, height: 42)
+                                .background(Color.campusWarm, in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("校园加餐券 / 餐补券")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Color.campusInk)
+                                Text("一键领取活动餐券 · 余额与使用规则查看")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.campusMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.campusMuted)
+                        }
+                        .padding(15)
+                        .campusCard()
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Picker("查询时间范围", selection: $card.selectedRange) {

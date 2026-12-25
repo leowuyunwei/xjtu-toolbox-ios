@@ -707,6 +707,7 @@ final class CampusStore: ObservableObject {
     let textbook = CampusTextbookStore()
     let venue = CampusVenueStore()
     let schoolCourse = CampusSchoolCourseStore()
+    let coupon = CampusCouponStore()
     let studyArchive = StudyArchiveStore()
     let holidays = CampusHolidayStore()
     let reminders = CampusReminderStore()
@@ -820,6 +821,9 @@ final class CampusStore: ObservableObject {
             await self?.api.attemptSilentCasRenewal() ?? false
         }
         schoolCourse.onAttemptSilentCasRenewal = { [weak self] in
+            await self?.api.attemptSilentCasRenewal() ?? false
+        }
+        coupon.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
         }
         liveActivity.onAgendaDidExpire = { [weak self] in
@@ -1066,6 +1070,7 @@ final class CampusStore: ObservableObject {
         textbook.resetForLogout()
         venue.resetForLogout()
         schoolCourse.resetForLogout()
+        coupon.resetForLogout()
         UserDefaults.standard.removeObject(forKey: Self.cacheKey)
         courses = []
         grades = []
