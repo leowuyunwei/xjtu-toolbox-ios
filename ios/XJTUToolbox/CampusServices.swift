@@ -1893,7 +1893,9 @@ final class LmsAPI: NSObject, WKNavigationDelegate {
             .replacingOccurrences(of: ":", with: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let fileName = cleanName.isEmpty ? "attachment_\(upload.id)" : cleanName
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("LmsDownloads", isDirectory: true)
+        let baseDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = baseDir.appendingPathComponent("LmsAttachments", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let destURL = dir.appendingPathComponent("\(upload.id)_\(fileName)")
         try data.write(to: destURL, options: .atomic)

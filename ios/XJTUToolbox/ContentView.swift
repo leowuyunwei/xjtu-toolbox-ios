@@ -1025,8 +1025,8 @@ enum ToolSection: String, CaseIterable, Identifiable {
 
 enum ToolDestination: String, Hashable, CaseIterable, Identifiable {
     case agenda, schedule, schoolCourse, lms, emptyRoom, exams, grades, termReport, transcript, attendance, iclassface, degree, textbook, studyArchive, evaluation, faculty
-    case library, venue, card, coupon, inbox, activities, fitness, calendar, reminders, dynamicIsland, campusMap, bus, yellowPage, qrLogin, webvpn
-    case breathing, moodJournal, mindfulFocus, comfortNote
+    case library, venue, card, coupon, inbox, activities, fitness, calendar, reminders, dynamicIsland, campusMap, bus, yellowPage, downloads, qrLogin, webvpn
+    case breathing, moodJournal, mindfulFocus, comfortNote, gpa2048
 
     var id: String { rawValue }
 }
@@ -1079,13 +1079,15 @@ enum CampusToolCatalog {
         ToolEntry(section: .life, title: "校园地图", subtitle: "四校区建筑·食堂·步行导航", icon: "map.fill", color: Color.campusTeal, keywords: "导航 教学楼 食堂 图书馆 创新港 兴庆 雁塔 曲江", destination: .campusMap),
         ToolEntry(section: .life, title: "校车时刻", subtitle: "多校区班车与余座", icon: "bus.fill", color: Color.campusBlue, keywords: "班车 创新港 兴庆 雁塔", destination: .bus),
         ToolEntry(section: .life, title: "校园黄页", subtitle: "校内部门与一键拨号", icon: "phone.fill", color: Color.campusTeal, keywords: "电话 部门 办公", destination: .yellowPage),
+        ToolEntry(section: .life, title: "离线文件", subtitle: "成绩单·学辅·思源附件管理", icon: "folder.badge.gearshape", color: Color.campusBlue, keywords: "下载 缓存 文件 pdf 附件 离线", destination: .downloads),
         ToolEntry(section: .life, title: "电脑扫码登录", subtitle: "扫码授权网页统一认证", icon: "qrcode.viewfinder", color: Color.campusBlue, keywords: "cas 二维码 授权 网页", destination: .qrLogin),
         ToolEntry(section: .life, title: "WebVPN 工具", subtitle: "校外访问转换", icon: "network.badge.shield.half.filled", color: Color.campusPurple, keywords: "vpn 校外 转换", destination: .webvpn),
 
         ToolEntry(section: .wellness, title: "慢呼吸减压", subtitle: "4-7-8 / 盒式呼吸引导", icon: "wind", color: Color.campusSage, keywords: "呼吸 放松 焦虑", destination: .breathing),
         ToolEntry(section: .wellness, title: "情绪树洞", subtitle: "烦恼放飞与心情微记", icon: "paperplane.fill", color: Color.campusWarm, keywords: "心情 日记 树洞", destination: .moodJournal),
         ToolEntry(section: .wellness, title: "白噪音与小憩", subtitle: "雨声海浪与远眺计时", icon: "headphones", color: Color.campusTeal, keywords: "专注 睡眠 雨声 番茄", destination: .mindfulFocus),
-        ToolEntry(section: .wellness, title: "交大解忧签", subtitle: "校园暖心寄语收藏", icon: "sparkles", color: Color.campusPink, keywords: "鼓励 签文 温暖", destination: .comfortNote)
+        ToolEntry(section: .wellness, title: "交大解忧签", subtitle: "校园暖心寄语收藏", icon: "sparkles", color: Color.campusPink, keywords: "鼓励 签文 温暖", destination: .comfortNote),
+        ToolEntry(section: .wellness, title: "西交 GPA 2048", subtitle: "从 F 合成到 A+ 的解压小游戏", icon: "square.grid.2x2.fill", color: Color.campusOrange, keywords: "2048 游戏 解压 绩点 gpa", destination: .gpa2048)
     ]
 
     static func entry(for destination: ToolDestination) -> ToolEntry? {
@@ -1124,12 +1126,14 @@ enum CampusToolCatalog {
         case .campusMap: CampusMapView()
         case .bus: CampusBusView(busStore: store.bus)
         case .yellowPage: CampusYellowPageView(store: store.yellowPage)
+        case .downloads: CampusDownloadsView()
         case .qrLogin: CampusQrLoginView()
         case .webvpn: WebVPNToolView()
         case .breathing: BreathingSpaceView()
         case .moodJournal: MoodJournalView()
         case .mindfulFocus: MindfulFocusView()
         case .comfortNote: CampusComfortNoteView()
+        case .gpa2048: Gpa2048View()
         }
     }
 }
@@ -1501,6 +1505,10 @@ struct ProfileView: View {
                         ProfileRow(icon: "network.badge.shield.half.filled", title: "WebVPN 工具", detail: "校外访问校内网站", showsChevron: true)
                     }
                     Divider().padding(.leading, 56)
+                    NavigationLink(destination: CampusDownloadsView()) {
+                        ProfileRow(icon: "folder.fill", title: "离线文件中心", detail: "管理已下载的成绩单、学辅真题与思源附件", showsChevron: true)
+                    }
+                    Divider().padding(.leading, 56)
                     Button {
                         showClearCacheConfirm = true
                     } label: {
@@ -1696,7 +1704,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.36"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.37"
     }
 }
 
