@@ -468,7 +468,8 @@ struct AgendaView: View {
                                 onSelectCourse: { course in selectedCourse = course },
                                 onEditCustom: { ev in editingEvent = ev },
                                 onDeleteCustom: { ev in deletingEvent = ev },
-                                onSelectVenue: { showVenueOrders = true }
+                                onSelectVenue: { showVenueOrders = true },
+                                onShowVenueQR: { slot in entryQRTarget = VenueEntryQRPayload(slot: slot) }
                             )
                         }
                         .id(theme.schedulePalette)
