@@ -96,9 +96,12 @@ private final class DzpzRedirectDelegate: NSObject, URLSessionDataDelegate {
     ) {
         captureCookies(from: response)
         var next = request
-        if let nextURL = next.url,
-           let header = cookieJar.cookieHeaderValue(for: nextURL) {
-            next.setValue(header, forHTTPHeaderField: "Cookie")
+        if let nextURL = next.url {
+            if let header = cookieJar.cookieHeaderValue(for: nextURL) {
+                next.setValue(header, forHTTPHeaderField: "Cookie")
+            } else {
+                next.setValue(nil, forHTTPHeaderField: "Cookie")
+            }
         }
         completionHandler(next)
     }
@@ -117,15 +120,13 @@ private final class DzpzRedirectDelegate: NSObject, URLSessionDataDelegate {
 
     private func captureCookies(from http: HTTPURLResponse) {
         guard let url = http.url else { return }
+        cookieJar.store(from: http, for: url)
         let fields = http.allHeaderFields as? [String: String] ?? [:]
         let incoming = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-        if !incoming.isEmpty {
-            cookieJar.setCookies(incoming)
-            if let weaver = incoming.first(where: { $0.name == "loginidweaver" })?.value.nilIfBlank {
-                lock.lock()
-                capturedLoginIdWeaver = weaver
-                lock.unlock()
-            }
+        if let weaver = incoming.first(where: { $0.name == "loginidweaver" })?.value.nilIfBlank {
+            lock.lock()
+            capturedLoginIdWeaver = weaver
+            lock.unlock()
         }
         for (k, v) in fields where k.lowercased() == "set-cookie" {
             if let weaver = Self.extractLoginIdWeaver(from: v) {

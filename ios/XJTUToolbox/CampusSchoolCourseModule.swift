@@ -119,9 +119,12 @@ private final class SchoolCourseRedirectDelegate: NSObject, URLSessionDataDelega
     ) {
         saveCookies(from: response)
         var next = request
-        if let nextURL = next.url,
-           let header = cookieJar.cookieHeaderValue(for: nextURL) {
-            next.setValue(header, forHTTPHeaderField: "Cookie")
+        if let nextURL = next.url {
+            if let header = cookieJar.cookieHeaderValue(for: nextURL) {
+                next.setValue(header, forHTTPHeaderField: "Cookie")
+            } else {
+                next.setValue(nil, forHTTPHeaderField: "Cookie")
+            }
         }
         completionHandler(next)
     }
@@ -140,11 +143,7 @@ private final class SchoolCourseRedirectDelegate: NSObject, URLSessionDataDelega
 
     private func saveCookies(from http: HTTPURLResponse) {
         guard let url = http.url else { return }
-        let fields = http.allHeaderFields as? [String: String] ?? [:]
-        let incoming = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-        if !incoming.isEmpty {
-            cookieJar.setCookies(incoming)
-        }
+        cookieJar.store(from: http, for: url)
     }
 }
 

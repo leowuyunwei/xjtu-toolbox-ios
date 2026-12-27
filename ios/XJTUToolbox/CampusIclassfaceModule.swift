@@ -90,10 +90,29 @@ private final class IclassfaceRedirectDelegate: NSObject, URLSessionDataDelegate
 
     private func saveCookies(from http: HTTPURLResponse) {
         guard let url = http.url else { return }
-        let fields = http.allHeaderFields as? [String: String] ?? [:]
-        let incoming = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-        if !incoming.isEmpty {
-            cookieJar.setCookies(incoming)
+        cookieJar.store(from: http, for: url)
+        guard url.host?.lowercased() == WebVPNCodec.institution else { return }
+        let parts = url.path.split(separator: "/").prefix(2)
+        guard parts.count == 2 else { return }
+        let vpnPrefix = "/\(parts.joined(separator: "/"))"
+        var stringHeaders: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            if let ks = k as? String, let vs = v as? String {
+                stringHeaders[ks] = vs
+            }
+        }
+        let incoming = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
+        for cookie in incoming where cookie.domain.lowercased().contains(WebVPNCodec.institution)
+            && !cookie.value.isEmpty
+            && cookie.path != "/"
+            && !url.path.hasPrefix(cookie.path) {
+            var props = cookie.properties ?? [:]
+            let suffix = cookie.path.hasPrefix("/") ? cookie.path : "/\(cookie.path)"
+            props[.path] = "\(vpnPrefix)\(suffix)"
+            if let remapped = HTTPCookie(properties: props),
+               let promoted = SessionCookieVault.promoteSessionCookies([remapped]).first {
+                cookieJar.setCookie(promoted)
+            }
         }
     }
 }
@@ -166,8 +185,43 @@ final class CampusIclassfaceAPI {
             if let header = cookieJar.cookieHeaderValue(for: loginURL) {
                 req.setValue(header, forHTTPHeaderField: "Cookie")
             }
-            let (_, response) = try await session.data(for: req)
-            let landed = (response as? HTTPURLResponse)?.url ?? delegate.lastLandingURL()
+            let (data, response) = try await session.data(for: req)
+            var body = String(data: data, encoding: .utf8) ?? ""
+            var landed = (response as? HTTPURLResponse)?.url ?? delegate.lastLandingURL()
+
+            var hop = 0
+            while hop < 3,
+                  !(landed.map { WebVPNCodec.isAtTargetSite($0.absoluteString, targetHost: Self.baseHost) } ?? false),
+                  let currentURL = landed,
+                  let auto = CasLoginPages.extractAutoSubmitForm(body, baseURL: currentURL) {
+                hop += 1
+                let rawAction = auto.actionURL
+                let actionURL: URL
+                if rawAction.host?.lowercased() == Self.baseHost,
+                   let wrapped = URL(string: WebVPNCodec.toVpnURL(rawAction.absoluteString)) {
+                    actionURL = wrapped
+                } else {
+                    actionURL = rawAction
+                }
+                var post = URLRequest(url: actionURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
+                post.httpMethod = "POST"
+                post.httpBody = Self.formEncoded(auto.fields).data(using: .utf8)
+                post.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                post.setValue(currentURL.absoluteString, forHTTPHeaderField: "Referer")
+                let isVpnAction = actionURL.host?.lowercased() == WebVPNCodec.institution
+                let postOrigin = isVpnAction
+                    ? WebVPNCodec.gatewayOrigin
+                    : actionURL.host.map { "\(actionURL.scheme ?? "https")://\($0)\(actionURL.port.map { ":\($0)" } ?? "")" } ?? "https://\(Self.baseHost)"
+                post.setValue(postOrigin, forHTTPHeaderField: "Origin")
+                post.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+                if let header = cookieJar.cookieHeaderValue(for: actionURL) {
+                    post.setValue(header, forHTTPHeaderField: "Cookie")
+                }
+                let (postData, postResp) = try await session.data(for: post)
+                body = String(data: postData, encoding: .utf8) ?? ""
+                landed = (postResp as? HTTPURLResponse)?.url ?? delegate.lastLandingURL() ?? actionURL
+            }
+
             if let landed, WebVPNCodec.isAtTargetSite(landed.absoluteString, targetHost: Self.baseHost) {
                 sessionReady = true
                 await persistCookies()
@@ -217,8 +271,15 @@ final class CampusIclassfaceAPI {
                 if let status = http?.statusCode, status == 401 || status == 403 {
                     throw CampusAPIError.loginRequired
                 }
+                if let status = http?.statusCode, !(200..<300).contains(status) {
+                    throw CampusAPIError.service("签到流水服务返回异常（HTTP \(status)）")
+                }
                 let html = String(data: data, encoding: .utf8) ?? ""
-                if html.contains("id=\"fm1\"") || html.contains("统一身份认证") {
+                let lowerHtml = html.lowercased()
+                if lowerHtml.contains("id=\"fm1\"")
+                    || lowerHtml.contains("login.xjtu.edu.cn")
+                    || lowerHtml.contains("<title>登录</title>")
+                    || html.contains("统一身份认证") {
                     throw CampusAPIError.loginRequired
                 }
                 return Self.parseHTML(html)
@@ -264,6 +325,15 @@ final class CampusIclassfaceAPI {
             }
         }
         return out
+    }
+
+    private static func formEncoded(_ fields: [String: String]) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._*")
+        return fields.map { key, value in
+            let ek = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+            let ev = (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value).replacingOccurrences(of: "%20", with: "+")
+            return "\(ek)=\(ev)"
+        }.joined(separator: "&")
     }
 
     private static func stripHTML(_ raw: String) -> String {
@@ -350,6 +420,7 @@ final class CampusIclassfaceStore: ObservableObject {
 }
 
 struct CampusIclassfaceView: View {
+    @EnvironmentObject private var store: CampusStore
     @ObservedObject var faceStore: CampusIclassfaceStore
     @State private var showPortalWeb = false
 
@@ -453,6 +524,11 @@ struct CampusIclassfaceView: View {
         .task {
             if faceStore.records.isEmpty {
                 await faceStore.load()
+            }
+        }
+        .onChange(of: store.isAuthenticated) { _, authed in
+            if authed {
+                Task { await faceStore.load() }
             }
         }
     }

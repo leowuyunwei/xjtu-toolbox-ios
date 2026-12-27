@@ -215,20 +215,25 @@ private final class TextbookRedirectDelegate: NSObject, URLSessionDataDelegate {
         saveCookies(from: response)
         var next = request
         if isUsingWebVPN() {
-            if let url = next.url,
-               url.host?.lowercased() != WebVPNCodec.institution,
-               let wrapped = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
-                next.url = wrapped
+            if let url = next.url {
+                let host = url.host?.lowercased() ?? ""
+                if host != "login.xjtu.edu.cn",
+                   host != WebVPNCodec.institution,
+                   let wrapped = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
+                    next.url = wrapped
+                }
             }
-            if let ref = next.value(forHTTPHeaderField: "Referer"),
-               !ref.isEmpty,
-               !WebVPNCodec.isWebVpnURL(ref) {
-                next.setValue(WebVPNCodec.toVpnURL(ref), forHTTPHeaderField: "Referer")
-            }
-            if let origin = next.value(forHTTPHeaderField: "Origin"),
-               !origin.isEmpty,
-               !WebVPNCodec.isWebVpnURL(origin) {
-                next.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+            if next.url?.host?.lowercased() == WebVPNCodec.institution {
+                if let ref = next.value(forHTTPHeaderField: "Referer"),
+                   !ref.isEmpty,
+                   !WebVPNCodec.isWebVpnURL(ref) {
+                    next.setValue(WebVPNCodec.toVpnURL(ref), forHTTPHeaderField: "Referer")
+                }
+                if let origin = next.value(forHTTPHeaderField: "Origin"),
+                   !origin.isEmpty,
+                   !WebVPNCodec.isWebVpnURL(origin) {
+                    next.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+                }
             }
         }
         if let nextURL = next.url {
@@ -255,10 +260,29 @@ private final class TextbookRedirectDelegate: NSObject, URLSessionDataDelegate {
 
     private func saveCookies(from http: HTTPURLResponse) {
         guard let url = http.url else { return }
-        let fields = http.allHeaderFields as? [String: String] ?? [:]
-        let incoming = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-        if !incoming.isEmpty {
-            cookieJar.setCookies(incoming)
+        cookieJar.store(from: http, for: url)
+        guard url.host?.lowercased() == WebVPNCodec.institution else { return }
+        let parts = url.path.split(separator: "/").prefix(2)
+        guard parts.count == 2 else { return }
+        let vpnPrefix = "/\(parts.joined(separator: "/"))"
+        var stringHeaders: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            if let ks = k as? String, let vs = v as? String {
+                stringHeaders[ks] = vs
+            }
+        }
+        let incoming = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
+        for cookie in incoming where cookie.domain.lowercased().contains(WebVPNCodec.institution)
+            && !cookie.value.isEmpty
+            && cookie.path != "/"
+            && !url.path.hasPrefix(cookie.path) {
+            var props = cookie.properties ?? [:]
+            let suffix = cookie.path.hasPrefix("/") ? cookie.path : "/\(cookie.path)"
+            props[.path] = "\(vpnPrefix)\(suffix)"
+            if let remapped = HTTPCookie(properties: props),
+               let promoted = SessionCookieVault.promoteSessionCookies([remapped]).first {
+                cookieJar.setCookie(promoted)
+            }
         }
     }
 }

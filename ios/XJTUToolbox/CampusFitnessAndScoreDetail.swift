@@ -62,9 +62,7 @@ private final class FragmentCaptureRedirectDelegate: NSObject, URLSessionDataDel
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         if let url = response.url {
-            let fields = response.allHeaderFields as? [String: String] ?? [:]
-            let incoming = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-            if !incoming.isEmpty { cookieJar.setCookies(incoming) }
+            cookieJar.store(from: response, for: url)
         }
         if let loc = response.allHeaderFields["Location"] as? String ?? response.allHeaderFields["location"] as? String,
            loc.contains("tyxylp.xjtu.edu.cn"),
@@ -83,6 +81,8 @@ private final class FragmentCaptureRedirectDelegate: NSObject, URLSessionDataDel
             }
             if let header = cookieJar.cookieHeaderValue(for: nextURL) {
                 next.setValue(header, forHTTPHeaderField: "Cookie")
+            } else {
+                next.setValue(nil, forHTTPHeaderField: "Cookie")
             }
         }
         completionHandler(next)
@@ -95,9 +95,7 @@ private final class FragmentCaptureRedirectDelegate: NSObject, URLSessionDataDel
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
         if let http = response as? HTTPURLResponse, let url = http.url {
-            let fields = http.allHeaderFields as? [String: String] ?? [:]
-            let incoming = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-            if !incoming.isEmpty { cookieJar.setCookies(incoming) }
+            cookieJar.store(from: http, for: url)
         }
         completionHandler(.allow)
     }
@@ -924,9 +922,7 @@ private final class JwappRedirectDelegate: NSObject, URLSessionDataDelegate {
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         if let url = response.url {
-            let fields = response.allHeaderFields as? [String: String] ?? [:]
-            let incoming = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-            if !incoming.isEmpty { cookieJar.setCookies(incoming) }
+            cookieJar.store(from: response, for: url)
         }
         var next = request
         if let nextURL = next.url {
@@ -947,8 +943,12 @@ private final class JwappRedirectDelegate: NSObject, URLSessionDataDelegate {
                     next.url = httpsURL
                 }
             }
-            if let finalNext = next.url, let header = cookieJar.cookieHeaderValue(for: finalNext) {
-                next.setValue(header, forHTTPHeaderField: "Cookie")
+            if let finalNext = next.url {
+                if let header = cookieJar.cookieHeaderValue(for: finalNext) {
+                    next.setValue(header, forHTTPHeaderField: "Cookie")
+                } else {
+                    next.setValue(nil, forHTTPHeaderField: "Cookie")
+                }
             }
         }
         completionHandler(next)
@@ -961,9 +961,7 @@ private final class JwappRedirectDelegate: NSObject, URLSessionDataDelegate {
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
         if let http = response as? HTTPURLResponse, let url = http.url {
-            let fields = http.allHeaderFields as? [String: String] ?? [:]
-            let incoming = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-            if !incoming.isEmpty { cookieJar.setCookies(incoming) }
+            cookieJar.store(from: http, for: url)
         }
         completionHandler(.allow)
     }

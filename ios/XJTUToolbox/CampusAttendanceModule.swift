@@ -181,7 +181,7 @@ private final class KqRedirectDelegate: NSObject, URLSessionDataDelegate {
             lock.lock()
             capturedLandingURL = normalized
             lock.unlock()
-            if state.usingWebVPN {
+            if state.usingWebVPN && normalized.host?.lowercased() == WebVPNCodec.institution {
                 if let ref = next.value(forHTTPHeaderField: "Referer"),
                    !ref.isEmpty,
                    !WebVPNCodec.isWebVpnURL(ref) {
@@ -227,10 +227,29 @@ private final class KqRedirectDelegate: NSObject, URLSessionDataDelegate {
 
     private func saveCookies(from http: HTTPURLResponse) {
         guard let url = http.url else { return }
-        let fields = http.allHeaderFields as? [String: String] ?? [:]
-        let incoming = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-        if !incoming.isEmpty {
-            cookieJar.setCookies(incoming)
+        cookieJar.store(from: http, for: url)
+        guard url.host?.lowercased() == WebVPNCodec.institution else { return }
+        let parts = url.path.split(separator: "/").prefix(2)
+        guard parts.count == 2 else { return }
+        let vpnPrefix = "/\(parts.joined(separator: "/"))"
+        var stringHeaders: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            if let ks = k as? String, let vs = v as? String {
+                stringHeaders[ks] = vs
+            }
+        }
+        let incoming = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
+        for cookie in incoming where cookie.domain.lowercased().contains(WebVPNCodec.institution)
+            && !cookie.value.isEmpty
+            && cookie.path != "/"
+            && !url.path.hasPrefix(cookie.path) {
+            var props = cookie.properties ?? [:]
+            let suffix = cookie.path.hasPrefix("/") ? cookie.path : "/\(cookie.path)"
+            props[.path] = "\(vpnPrefix)\(suffix)"
+            if let remapped = HTTPCookie(properties: props),
+               let promoted = SessionCookieVault.promoteSessionCookies([remapped]).first {
+                cookieJar.setCookie(promoted)
+            }
         }
     }
 
@@ -263,6 +282,9 @@ private final class KqRedirectDelegate: NSObject, URLSessionDataDelegate {
 
         let normalizedPlain = comps.url ?? plainURL
         if usingWebVPN {
+            if normalizedPlain.host?.lowercased() == "login.xjtu.edu.cn" {
+                return normalizedPlain
+            }
             if !mutatedLegacy && url.host?.lowercased() == WebVPNCodec.institution {
                 return url
             }
@@ -483,8 +505,58 @@ final class CampusAttendanceAPI {
         }
 
         let (data, response) = try await session.data(for: req)
-        let http = response as? HTTPURLResponse
-        let landed = http?.url ?? delegate.lastLandingURL ?? url
+        var http = response as? HTTPURLResponse
+        var landed = http?.url ?? delegate.lastLandingURL ?? url
+        var body = String(data: data, encoding: .utf8) ?? ""
+
+        var hop = 0
+        while hop < 3 {
+            if usingWebVPN && WebVPNCodec.isLoginLanding(landed) {
+                CasAuthClient.resetWebVpnCache()
+                return nil
+            }
+            let curUnwrapped = WebVPNCodec.fromVpnURL(landed.absoluteString) ?? landed.absoluteString
+            if let curPlain = URL(string: curUnwrapped),
+               let comps = URLComponents(url: curPlain, resolvingAgainstBaseURL: false),
+               let reqId = comps.queryItems?.first(where: { $0.name == "loginRequestId" })?.value?.nilIfBlank,
+               let ticket = comps.queryItems?.first(where: { $0.name == "ticket" })?.value?.nilIfBlank {
+                return (reqId, ticket, curPlain)
+            }
+            guard let auto = CasLoginPages.extractAutoSubmitForm(body, baseURL: landed) else {
+                break
+            }
+            hop += 1
+            let rawAction = auto.actionURL
+            let actionURL: URL
+            if usingWebVPN,
+               let host = rawAction.host?.lowercased(),
+               host != "login.xjtu.edu.cn",
+               host != WebVPNCodec.institution,
+               let wrapped = URL(string: WebVPNCodec.toVpnURL(rawAction.absoluteString)) {
+                actionURL = wrapped
+            } else {
+                actionURL = rawAction
+            }
+            var post = URLRequest(url: actionURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+            post.httpMethod = "POST"
+            post.httpBody = Self.formEncoded(auto.fields).data(using: .utf8)
+            post.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            post.setValue(landed.absoluteString, forHTTPHeaderField: "Referer")
+            let isVpnAction = actionURL.host?.lowercased() == WebVPNCodec.institution
+            let postOrigin = isVpnAction
+                ? WebVPNCodec.gatewayOrigin
+                : actionURL.host.map { "\(actionURL.scheme ?? "https")://\($0)\(actionURL.port.map { ":\($0)" } ?? "")" } ?? "https://\(Self.portalHost)"
+            post.setValue(postOrigin, forHTTPHeaderField: "Origin")
+            post.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+            if let header = cookieJar.cookieHeaderValue(for: actionURL) {
+                post.setValue(header, forHTTPHeaderField: "Cookie")
+            }
+            let (postData, postResp) = try await session.data(for: post)
+            http = postResp as? HTTPURLResponse
+            landed = http?.url ?? delegate.lastLandingURL ?? actionURL
+            body = String(data: postData, encoding: .utf8) ?? ""
+        }
+
         if usingWebVPN && WebVPNCodec.isLoginLanding(landed) {
             CasAuthClient.resetWebVpnCache()
             return nil
@@ -499,12 +571,20 @@ final class CampusAttendanceAPI {
             return (reqId, ticket, plainLanding)
         }
 
-        let body = String(data: data, encoding: .utf8) ?? ""
         if body.contains("id=\"fm1\"") || body.contains("统一身份认证") || plainLanding.host?.lowercased().contains("login.xjtu.edu.cn") == true {
             return nil
         }
 
         return nil
+    }
+
+    private static func formEncoded(_ fields: [String: String]) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._*")
+        return fields.map { key, value in
+            let ek = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+            let ev = (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value).replacingOccurrences(of: "%20", with: "+")
+            return "\(ek)=\(ev)"
+        }.joined(separator: "&")
     }
 
     private func fetchPortalContext(portalBase: String) async throws -> [String: Any] {
