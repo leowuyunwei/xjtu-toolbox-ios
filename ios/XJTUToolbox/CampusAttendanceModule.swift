@@ -1161,13 +1161,19 @@ final class CampusAttendanceAPI {
     private static func scalarString(_ any: Any?) -> String? {
         guard let any, !(any is NSNull) else { return nil }
         if let s = any as? String { return s }
-        if let n = any as? NSNumber { return n.stringValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.stringValue
+        }
         return nil
     }
 
     private static func intScalar(_ any: Any?) -> Int? {
         guard let any, !(any is NSNull) else { return nil }
-        if let n = any as? NSNumber { return n.intValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.intValue
+        }
         if let s = any as? String {
             if let exact = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) { return exact }
             if let dbl = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) { return Int(dbl) }

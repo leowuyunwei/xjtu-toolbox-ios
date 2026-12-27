@@ -1454,18 +1454,29 @@ struct CampusAPIWebViewHost: UIViewRepresentable {
 private func stringValue(_ value: Any?) -> String? {
     guard let value else { return nil }
     if let string = value as? String { return string }
-    if let number = value as? NSNumber { return number.stringValue }
+    if let number = value as? NSNumber {
+        if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+        return number.stringValue
+    }
     return nil
 }
 
 private func intValue(_ value: Any?) -> Int? {
     guard let value else { return nil }
-    return (value as? NSNumber)?.intValue ?? (value as? String).flatMap(Int.init)
+    if let number = value as? NSNumber {
+        if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+        return number.intValue
+    }
+    return (value as? String).flatMap(Int.init)
 }
 
 private func doubleValue(_ value: Any?) -> Double? {
     guard let value else { return nil }
-    return (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap(Double.init)
+    if let number = value as? NSNumber {
+        if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+        return number.doubleValue
+    }
+    return (value as? String).flatMap(Double.init)
 }
 
 private extension String {

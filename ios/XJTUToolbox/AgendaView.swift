@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AgendaView: View {
     @EnvironmentObject private var store: CampusStore
+    @EnvironmentObject private var theme: ThemeStore
     @State private var viewMode: Int = 0
     @State private var selectedDate: Date = .now
     @State private var showCreateSheet = false
@@ -392,6 +393,7 @@ struct AgendaView: View {
                     onSelectVenue: { showVenueOrders = true }
                 )
             }
+            .id(theme.schedulePalette)
         }
     }
 
@@ -464,6 +466,7 @@ struct AgendaView: View {
                                 onSelectVenue: { showVenueOrders = true }
                             )
                         }
+                        .id(theme.schedulePalette)
                     }
                 }
 

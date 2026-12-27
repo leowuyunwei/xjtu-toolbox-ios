@@ -1144,13 +1144,19 @@ enum LibraryPages {
     }
 
     private static func scalarDouble(_ any: Any) -> Double? {
-        if let num = any as? NSNumber { return num.doubleValue }
+        if let num = any as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+            return num.doubleValue
+        }
         if let str = any as? String { return Double(str.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
     }
 
     private static func scalarInt(_ any: Any) -> Int? {
-        if let num = any as? NSNumber { return num.intValue }
+        if let num = any as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+            return num.intValue
+        }
         if let str = any as? String { return Int(str.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
     }

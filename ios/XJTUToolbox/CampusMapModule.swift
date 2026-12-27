@@ -1066,6 +1066,9 @@ struct CampusMapView: View {
         .onChange(of: locationManager.campusMatch) { _, match in
             guard let match, !userSelectedCampusManually, initialQuery == nil, initialCampus == nil else { return }
             withAnimation(.easeInOut(duration: 0.2)) {
+                if selectedCampusName != match.campus {
+                    selectedPlace = nil
+                }
                 selectedCampusName = match.campus
                 resetMapTransform()
             }

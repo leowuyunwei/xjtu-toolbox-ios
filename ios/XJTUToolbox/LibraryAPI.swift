@@ -650,9 +650,11 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         )
 
         guard let dict = jsResult as? [String: Any],
-              let status = (dict["status"] as? NSNumber)?.intValue else {
+              let statusNum = dict["status"] as? NSNumber,
+              CFGetTypeID(statusNum) != CFBooleanGetTypeID() else {
             throw CampusAPIError.invalidResponse("图书馆页面未能返回有效数据。")
         }
+        let status = statusNum.intValue
         return RawResponse(
             status: status,
             finalURL: (dict["url"] as? String) ?? url,
@@ -805,7 +807,7 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
         }
         var seats: [LibrarySeatInfo] = seatObj.map { seatId, val in
             let status: Int
-            if let num = val as? NSNumber { status = num.intValue }
+            if let num = val as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() { status = num.intValue }
             else if let str = val as? String, let parsed = Int(str.trimmingCharacters(in: .whitespacesAndNewlines)) { status = parsed }
             else { status = -1 }
             return LibrarySeatInfo(seatId: seatId, available: status == 0)
@@ -1074,7 +1076,10 @@ final class LibraryAPI: NSObject, WKNavigationDelegate {
     }
 
     private func intFromAny(_ any: Any) -> Int {
-        if let n = any as? NSNumber { return n.intValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return 0 }
+            return n.intValue
+        }
         if let s = any as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 }
         return 0
     }

@@ -1050,13 +1050,19 @@ final class DegreeAuditAPI {
     private static func scalarString(_ any: Any?) -> String? {
         guard let any, !(any is NSNull) else { return nil }
         if let s = any as? String { return s == "null" ? nil : s }
-        if let n = any as? NSNumber { return n.stringValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.stringValue
+        }
         return nil
     }
 
     private static func doubleScalar(_ any: Any?) -> Double? {
         guard let any, !(any is NSNull) else { return nil }
-        if let n = any as? NSNumber { return n.doubleValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.doubleValue
+        }
         if let s = any as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
     }

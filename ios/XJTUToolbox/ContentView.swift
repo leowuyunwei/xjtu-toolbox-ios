@@ -456,7 +456,15 @@ struct HomeView: View {
                             .padding(.vertical, 6)
                         } else if let next = nextItem {
                             HStack(spacing: 8) {
-                                Text(next.badgeLabel)
+                                let badgeIcon: String = {
+                                    switch next.kind {
+                                    case .course: return "book.fill"
+                                    case .exam: return "pencil.and.list.clipboard"
+                                    case .venue: return "sportscourt.fill"
+                                    case .custom: return "calendar.badge.plus"
+                                    }
+                                }()
+                                Label(next.badgeLabel, systemImage: badgeIcon)
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(CampusTheme.accentColor(for: phase))
                                     .padding(.horizontal, 8)
@@ -1325,7 +1333,13 @@ private struct HomeServiceCustomizeSheet: View {
 struct ToolsView: View {
     @EnvironmentObject private var store: CampusStore
     @State private var searchText = ""
+    @State private var selectedSection: ToolSection? = nil
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
+
+    private var visibleSections: [ToolSection] {
+        if let selectedSection { return [selectedSection] }
+        return ToolSection.allCases
+    }
 
     private func entries(in section: ToolSection) -> [ToolEntry] {
         let kw = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1339,7 +1353,7 @@ struct ToolsView: View {
     }
 
     var body: some View {
-        let hasAnyMatch = ToolSection.allCases.contains { !entries(in: $0).isEmpty }
+        let hasAnyMatch = visibleSections.contains { !entries(in: $0).isEmpty }
 
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -1368,6 +1382,42 @@ struct ToolsView: View {
                 .padding(.vertical, 10)
                 .campusCard()
 
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        let allActive = (selectedSection == nil)
+                        let allCount = ToolSection.allCases.reduce(0) { $0 + entries(in: $1).count }
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) { selectedSection = nil }
+                        } label: {
+                            Text("全部 (\(allCount))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(allActive ? .white : Color.campusInk)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 7)
+                                .background(allActive ? Color.campusBlue : Color.campusSurface, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(ToolSection.allCases) { section in
+                            let active = (selectedSection == section)
+                            let count = entries(in: section).count
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    selectedSection = active ? nil : section
+                                }
+                            } label: {
+                                Text("\(section.rawValue.split(separator: " ").first.map(String.init) ?? section.rawValue) (\(count))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(active ? .white : Color.campusInk)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
+                                    .background(active ? Color.campusBlue : Color.campusSurface, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
                 if !hasAnyMatch {
                     EmptyState(
                         icon: "magnifyingglass",
@@ -1375,7 +1425,7 @@ struct ToolsView: View {
                         detail: "请尝试搜索「课表」「成绩」「场馆」「资料」「扫码」等关键词。"
                     )
                 } else {
-                    ForEach(ToolSection.allCases) { section in
+                    ForEach(visibleSections) { section in
                         let sectionItems = entries(in: section)
                         if !sectionItems.isEmpty {
                             SectionTitle(title: section.rawValue, subtitle: section.subtitle)
@@ -1785,7 +1835,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.41"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.42"
     }
 }
 

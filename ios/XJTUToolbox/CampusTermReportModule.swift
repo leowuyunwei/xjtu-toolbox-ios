@@ -94,14 +94,18 @@ struct CampusTermReportSummary {
             .prefix(3)
             .map { (name: $0.key, count: $0.value) }
 
-        let examCount = store.exams.filter { $0.termCode == termCode || matchesCurrentTerm }.count
+        let examCount = store.exams.filter { $0.termCode == termCode || ($0.termCode.isEmpty && matchesCurrentTerm) }.count
 
-        let attStats = store.attendance.courseStats
         let attRate: Double?
-        let totalSessions = attStats.reduce(0) { $0 + $1.total }
-        if totalSessions > 0 {
-            let attended = attStats.reduce(0) { $0 + $1.attendedCount }
-            attRate = Double(attended) / Double(totalSessions) * 100.0
+        if matchesCurrentTerm {
+            let attStats = store.attendance.courseStats
+            let totalSessions = attStats.reduce(0) { $0 + $1.total }
+            if totalSessions > 0 {
+                let attended = attStats.reduce(0) { $0 + $1.attendedCount }
+                attRate = Double(attended) / Double(totalSessions) * 100.0
+            } else {
+                attRate = nil
+            }
         } else {
             attRate = nil
         }
@@ -113,7 +117,7 @@ struct CampusTermReportSummary {
             fitnessSummary = nil
         }
 
-        let mealReport = CampusMealReport.build(from: store.card.transactions)
+        let mealReport = matchesCurrentTerm ? CampusMealReport.build(from: store.card.transactions) : nil
 
         return CampusTermReportSummary(
             termCode: termCode,
@@ -254,6 +258,9 @@ struct CampusTermReportView: View {
         }
         .safeRefreshable {
             await store.refreshFromUserAction()
+        }
+        .task {
+            await store.refreshExamsIfNeeded()
         }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("学期报告")
