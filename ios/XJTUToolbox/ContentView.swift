@@ -309,6 +309,7 @@ struct HomeView: View {
         .sheet(isPresented: $showGlobalSearch) {
             CampusGlobalSearchSheet()
                 .environmentObject(store)
+                .environmentObject(theme)
         }
         .sheet(isPresented: $showPaySheet) {
             PaymentBarcodeSheet(card: store.card)
@@ -1784,7 +1785,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.38"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.39"
     }
 }
 
@@ -2040,7 +2041,7 @@ struct AboutView: View {
                     Text("关于应用")
                         .font(.headline)
                         .foregroundStyle(Color.campusInk)
-                    Text("陪伴交大日常的校园助手，整合全局超级搜索与首页快捷服务定制、Siri 与快捷指令、课表色板自定义、课表日程/节假日/智能提醒、灵动岛与锁屏实时活动、教务处原图校历、四校区离线地图与步行导航、学期学业报告、全校开课与培养方案、电子成绩单、课程考勤与人脸签到流水、教材与学辅资料库、离线文件中心、成绩分项与绩点模拟、智慧教室实时人数与空闲教室、图书馆选座与体育场馆、思源学堂、校园卡/加餐券/消费洞察与干饭人账单、校车黄页、电脑扫码登录、评教体测、校园消息活动、西交 GPA 2048 及情绪舒缓空间。")
+                    Text("陪伴交大日常的校园助手，整合全局超级搜索与首页快捷服务定制、Siri 与快捷指令、课表色板自定义、课表日程/体育场馆预约自动同步/节假日/智能提醒、灵动岛与锁屏实时活动、教务处原图校历、四校区离线地图与步行导航、学期学业报告、全校开课与培养方案、电子成绩单、课程考勤与人脸签到流水、教材与学辅资料库、离线文件中心、成绩分项与绩点模拟、智慧教室实时人数与空闲教室、图书馆选座与体育场馆、思源学堂、校园卡/加餐券/消费洞察与干饭人账单、校车黄页、电脑扫码登录、评教体测、校园消息活动、西交 GPA 2048 及情绪舒缓空间。")
                         .font(.subheadline)
                         .foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)

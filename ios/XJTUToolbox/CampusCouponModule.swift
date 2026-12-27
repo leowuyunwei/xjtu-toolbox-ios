@@ -157,10 +157,21 @@ private final class CouponRedirectDelegate: NSObject, URLSessionDataDelegate {
         saveCookies(from: response)
         var next = request
         if isRewriteEnabled(),
-           let url = next.url,
-           url.host?.lowercased() != WebVPNCodec.institution,
-           let wrapped = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
-            next.url = wrapped
+           let url = next.url {
+            if url.host?.lowercased() != WebVPNCodec.institution,
+               let wrapped = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
+                next.url = wrapped
+            }
+            if let ref = next.value(forHTTPHeaderField: "Referer"),
+               !ref.isEmpty,
+               !WebVPNCodec.isWebVpnURL(ref) {
+                next.setValue(WebVPNCodec.toVpnURL(ref), forHTTPHeaderField: "Referer")
+            }
+            if let origin = next.value(forHTTPHeaderField: "Origin"),
+               !origin.isEmpty,
+               !WebVPNCodec.isWebVpnURL(origin) {
+                next.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+            }
         }
         record(next.url)
         if let targetURL = next.url {
@@ -292,11 +303,35 @@ final class CampusCouponAPI {
                 candidateTexts.append(WebVPNCodec.fromVpnURL(finalURL.absoluteString) ?? finalURL.absoluteString)
                 candidateTexts.append(body)
 
-                guard let params = candidateTexts.lazy.compactMap(Self.extractCallbackParams(from:)).first else {
+                var params = candidateTexts.lazy.compactMap(Self.extractCallbackParams(from:)).first
+                if params == nil,
+                   let auto = CasLoginPages.extractAutoSubmitForm(body, baseURL: finalURL) {
+                    delegate.reset()
+                    let actionURL = URL(string: resolveURL(auto.actionURL.absoluteString)) ?? auto.actionURL
+                    var post = URLRequest(url: actionURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+                    post.httpMethod = "POST"
+                    post.httpBody = Self.formEncoded(auto.fields).data(using: .utf8)
+                    post.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                    post.setValue(finalURL.absoluteString, forHTTPHeaderField: "Referer")
+                    post.setValue(usingWebVPN ? WebVPNCodec.gatewayOrigin : Self.baseURL, forHTTPHeaderField: "Origin")
+                    post.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
+                    if let header = cookieJar.cookieHeaderValue(for: actionURL) {
+                        post.setValue(header, forHTTPHeaderField: "Cookie")
+                    }
+                    let (postData, postResp) = try await session.data(for: post)
+                    let postBody = String(data: postData, encoding: .utf8) ?? ""
+                    let postFinalURL = (postResp as? HTTPURLResponse)?.url ?? actionURL
+                    var postCandidates = delegate.allCapturedURLs().map { WebVPNCodec.fromVpnURL($0.absoluteString) ?? $0.absoluteString }
+                    postCandidates.append(WebVPNCodec.fromVpnURL(postFinalURL.absoluteString) ?? postFinalURL.absoluteString)
+                    postCandidates.append(postBody)
+                    params = postCandidates.lazy.compactMap(Self.extractCallbackParams(from:)).first
+                }
+
+                guard let resolvedParams = params else {
                     throw CampusAPIError.loginRequired
                 }
 
-                let token = try await exchangeCodeForToken(params: params)
+                let token = try await exchangeCodeForToken(params: resolvedParams)
                 self.authToken = token
                 return
             } catch let err as URLError where !usingWebVPN && Self.shouldFallbackWebVPN(err) {
@@ -305,10 +340,12 @@ final class CampusCouponAPI {
             } catch CampusAPIError.loginRequired {
                 if !didTryRenewal {
                     didTryRenewal = true
-                    if await onAttemptSilentCasRenewal?() == true {
-                        await syncCookiesFromSystem()
-                        continue
+                    _ = await onAttemptSilentCasRenewal?()
+                    if usingWebVPN {
+                        _ = await CasAuthClient.ensureWebVpnGatewaySession(force: true, allowWebKit: true)
                     }
+                    await syncCookiesFromSystem()
+                    continue
                 }
                 throw CampusAPIError.loginRequired
             }
@@ -347,6 +384,13 @@ final class CampusCouponAPI {
 
         let (data, response) = try await session.data(for: req)
         let http = response as? HTTPURLResponse
+        if let finalURL = http?.url, usingWebVPN && WebVPNCodec.isLoginLanding(finalURL) {
+            CasAuthClient.resetWebVpnCache()
+            throw CampusAPIError.loginRequired
+        }
+        if let status = http?.statusCode, status == 401 || status == 403 {
+            throw CampusAPIError.loginRequired
+        }
         let body = String(data: data, encoding: .utf8) ?? ""
         if let headerAuth = http?.value(forHTTPHeaderField: "Authorization") {
             let norm = Self.normalizeToken(headerAuth)
@@ -563,6 +607,15 @@ final class CampusCouponAPI {
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
         }
         cookieJar.setCookies(SessionCookieVault.promoteSessionCookies(wkCookies))
+    }
+
+    private static func formEncoded(_ fields: [String: String]) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._*")
+        return fields.map { key, value in
+            let ek = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+            let ev = (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value).replacingOccurrences(of: "%20", with: "+")
+            return "\(ek)=\(ev)"
+        }.joined(separator: "&")
     }
 
     private static func strScalar(_ any: Any?) -> String? {

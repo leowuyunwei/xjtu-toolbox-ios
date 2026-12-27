@@ -26,6 +26,7 @@ private enum LiveIslandPalette {
         switch kind {
         case "exam": return "pencil.and.list.clipboard"
         case "custom": return "calendar.badge.plus"
+        case "venue": return "sportscourt.fill"
         default: return "book.fill"
         }
     }
@@ -36,12 +37,14 @@ private enum LiveIslandPalette {
             switch kind {
             case "exam": return "考试中"
             case "custom": return "进行中"
+            case "venue": return "运动中"
             default: return "上课中"
             }
         }
         switch kind {
         case "exam": return "即将开考"
         case "custom": return "即将开始"
+        case "venue": return "即将开场"
         default: return "即将上课"
         }
     }
@@ -156,7 +159,7 @@ struct CampusAgendaLiveActivity: Widget {
                         .foregroundStyle(isFinished ? .secondary : accent)
                     Text(LiveIslandPalette.shortLocation(
                         context.attributes.location,
-                        fallback: context.attributes.kind == "exam" ? "考试" : "日程"
+                        fallback: context.attributes.kind == "exam" ? "考试" : (context.attributes.kind == "venue" ? "场馆" : "日程")
                     ))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)

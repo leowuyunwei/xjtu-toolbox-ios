@@ -117,7 +117,7 @@ struct VenueAreaSlot: Identifiable, Equatable {
     }
 }
 
-struct VenueOrderDetail: Identifiable, Equatable {
+struct VenueOrderDetail: Identifiable, Codable, Equatable {
     let id: String
     let date: String
     let timeSlot: String
@@ -127,7 +127,7 @@ struct VenueOrderDetail: Identifiable, Equatable {
     let serviceName: String
 }
 
-struct VenueOrderInfo: Identifiable, Equatable {
+struct VenueOrderInfo: Identifiable, Codable, Equatable {
     var id: String { orderId }
     let orderId: String
     let status: Int
@@ -155,13 +155,10 @@ struct VenueOrderInfo: Identifiable, Equatable {
         let cal = ExamCountdown.campusCalendar
         var earliest: Date?
         for detail in details {
-            let dateParts = detail.date.split(separator: "-").compactMap { Int($0) }
-            let startPart = detail.timeSlot.split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
-            let timeParts = startPart.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
+            let normalizedDate = ExamCountdown.extractNormalizedDateString(from: detail.date) ?? detail.date
+            let dateParts = normalizedDate.split(separator: "-").compactMap { Int($0) }
             guard dateParts.count == 3,
-                  timeParts.count >= 2,
-                  let hour = Int(timeParts[0]),
-                  let minute = Int(timeParts[1].prefix(2)) else {
+                  let range = VenueAreaSlot.parseStartEndMinutes(detail.timeSlot) else {
                 continue
             }
             var comps = DateComponents()
@@ -170,8 +167,8 @@ struct VenueOrderInfo: Identifiable, Equatable {
             comps.year = dateParts[0]
             comps.month = dateParts[1]
             comps.day = dateParts[2]
-            comps.hour = hour
-            comps.minute = minute
+            comps.hour = range.start / 60
+            comps.minute = range.start % 60
             if let dt = cal.date(from: comps) {
                 if let current = earliest {
                     if dt < current { earliest = dt }
@@ -182,6 +179,103 @@ struct VenueOrderInfo: Identifiable, Equatable {
         }
         guard let earliest else { return false }
         return now >= earliest
+    }
+}
+
+struct VenueBookedSlot: Identifiable, Equatable {
+    let id: String
+    let orderId: String
+    let status: Int
+    let venueName: String
+    let areaName: String
+    let dateString: String
+    let startMinute: Int
+    let endMinute: Int
+    let price: Double
+
+    var isPendingPayment: Bool { status == 0 }
+
+    var timeRangeText: String {
+        let sh = max(0, min(23, startMinute / 60))
+        let sm = max(0, min(59, startMinute % 60))
+        let endStr: String
+        if endMinute >= 24 * 60 {
+            endStr = "24:00"
+        } else {
+            let eh = max(0, min(23, endMinute / 60))
+            let em = max(0, min(59, endMinute % 60))
+            endStr = String(format: "%02d:%02d", eh, em)
+        }
+        return String(format: "%02d:%02d-%@", sh, sm, endStr)
+    }
+
+    static func extractActiveSlots(from orders: [VenueOrderInfo]) -> [VenueBookedSlot] {
+        var merged: [VenueBookedSlot] = []
+        for order in orders where order.status == 0 || order.status == 1 {
+            var orderSlots: [VenueBookedSlot] = []
+            for detail in order.details {
+                let rawDate = ExamCountdown.extractNormalizedDateString(from: detail.date)
+                    ?? detail.date.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawDate.isEmpty,
+                      let range = VenueAreaSlot.parseStartEndMinutes(detail.timeSlot) else {
+                    continue
+                }
+                let start = max(0, min(24 * 60 - 1, range.start))
+                let end = range.end > start ? min(24 * 60, range.end) : min(24 * 60, start + 60)
+                let venueName = detail.serviceName.nilIfBlank ?? order.venueName
+                let areaName = detail.areaName.trimmingCharacters(in: .whitespacesAndNewlines)
+                orderSlots.append(VenueBookedSlot(
+                    id: "\(order.orderId)|\(rawDate)|\(start)-\(end)|\(areaName)",
+                    orderId: order.orderId,
+                    status: order.status,
+                    venueName: venueName,
+                    areaName: areaName,
+                    dateString: rawDate,
+                    startMinute: start,
+                    endMinute: end,
+                    price: detail.price > 0 ? detail.price : order.price
+                ))
+            }
+            orderSlots.sort { a, b in
+                if a.dateString != b.dateString { return a.dateString < b.dateString }
+                if a.venueName != b.venueName { return a.venueName < b.venueName }
+                if a.areaName != b.areaName { return a.areaName < b.areaName }
+                return a.startMinute < b.startMinute
+            }
+            var combined: [VenueBookedSlot] = []
+            for slot in orderSlots {
+                if let last = combined.last,
+                   last.orderId == slot.orderId,
+                   last.dateString == slot.dateString,
+                   last.venueName == slot.venueName,
+                   last.areaName == slot.areaName,
+                   last.endMinute == slot.startMinute {
+                    let newEnd = slot.endMinute
+                    combined[combined.count - 1] = VenueBookedSlot(
+                        id: "\(last.orderId)|\(last.dateString)|\(last.startMinute)-\(newEnd)|\(last.areaName)",
+                        orderId: last.orderId,
+                        status: last.status,
+                        venueName: last.venueName,
+                        areaName: last.areaName,
+                        dateString: last.dateString,
+                        startMinute: last.startMinute,
+                        endMinute: newEnd,
+                        price: last.price + slot.price
+                    )
+                } else {
+                    combined.append(slot)
+                }
+            }
+            merged.append(contentsOf: combined)
+        }
+        var seen = Set<String>()
+        return merged
+            .filter { seen.insert($0.id).inserted }
+            .sorted { a, b in
+                if a.dateString != b.dateString { return a.dateString < b.dateString }
+                if a.startMinute != b.startMinute { return a.startMinute < b.startMinute }
+                return a.venueName < b.venueName
+            }
     }
 }
 
@@ -887,13 +981,19 @@ final class CampusVenueAPI {
     private static func stringValue(_ any: Any?) -> String? {
         guard let any, !(any is NSNull) else { return nil }
         if let s = any as? String { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let n = any as? NSNumber { return n.stringValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.stringValue
+        }
         return nil
     }
 
     private static func intValue(_ any: Any?) -> Int {
         guard let any, !(any is NSNull) else { return 0 }
-        if let n = any as? NSNumber { return n.intValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return 0 }
+            return n.intValue
+        }
         if let s = any as? String {
             let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
             return Int(trimmed) ?? Int(Double(trimmed) ?? 0)
@@ -903,14 +1003,20 @@ final class CampusVenueAPI {
 
     private static func int64Value(_ any: Any?) -> Int64 {
         guard let any, !(any is NSNull) else { return 0 }
-        if let n = any as? NSNumber { return n.int64Value }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return 0 }
+            return n.int64Value
+        }
         if let s = any as? String { return Int64(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 }
         return 0
     }
 
     private static func doubleValue(_ any: Any?) -> Double {
         guard let any, !(any is NSNull) else { return 0 }
-        if let n = any as? NSNumber { return n.doubleValue }
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return 0 }
+            return n.doubleValue
+        }
         if let s = any as? String {
             let cleaned = s
                 .replacingOccurrences(of: ",", with: "")
@@ -986,6 +1092,12 @@ final class CampusVenueStore: ObservableObject {
     @Published var selectedCategory: String = "全部"
     @Published var searchText: String = ""
     @Published private(set) var favoriteVenueIDs: Set<Int>
+    @Published var autoSyncToAgenda: Bool {
+        didSet {
+            UserDefaults.standard.set(autoSyncToAgenda, forKey: Self.autoSyncAgendaKey)
+            onOrdersUpdated?()
+        }
+    }
 
     @Published private(set) var orders: [VenueOrderInfo] = []
     @Published private(set) var ordersPage = 1
@@ -1003,16 +1115,40 @@ final class CampusVenueStore: ObservableObject {
 
     let api = CampusVenueAPI()
     private let favoritesKey = "xjtu.venue.favorites.v1"
-    private var loadGeneration = 0
+    private static let autoSyncAgendaKey = "xjtu.venue.autoSyncAgenda.v1"
+    private static let cachedOrdersKey = "xjtu.venue.cachedOrders.v1"
+    private var venuesLoadGeneration = 0
+    private var ordersLoadGeneration = 0
     private var sessionGeneration = 0
+    private var lastSilentOrdersSyncAt: Date?
 
     var onAttemptSilentCasRenewal: (() async -> Bool)? {
         didSet { api.onAttemptSilentCasRenewal = onAttemptSilentCasRenewal }
+    }
+    var onOrdersUpdated: (() -> Void)?
+
+    var activeBookedSlots: [VenueBookedSlot] {
+        autoSyncToAgenda ? VenueBookedSlot.extractActiveSlots(from: orders) : []
     }
 
     init() {
         let saved = UserDefaults.standard.array(forKey: "xjtu.venue.favorites.v1") as? [Int] ?? []
         self.favoriteVenueIDs = Set(saved)
+        if UserDefaults.standard.object(forKey: Self.autoSyncAgendaKey) != nil {
+            self.autoSyncToAgenda = UserDefaults.standard.bool(forKey: Self.autoSyncAgendaKey)
+        } else {
+            self.autoSyncToAgenda = true
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.cachedOrdersKey),
+           let cached = try? JSONDecoder().decode([VenueOrderInfo].self, from: data) {
+            self.orders = cached
+        }
+    }
+
+    private func persistCachedOrders() {
+        if let data = try? JSONEncoder().encode(orders) {
+            UserDefaults.standard.set(data, forKey: Self.cachedOrdersKey)
+        }
     }
 
     var availableCategories: [String] {
@@ -1061,7 +1197,8 @@ final class CampusVenueStore: ObservableObject {
     }
 
     func toggleWebVPN(_ enabled: Bool) async {
-        loadGeneration += 1
+        venuesLoadGeneration += 1
+        ordersLoadGeneration += 1
         sessionGeneration += 1
         usingWebVPN = true
         api.usingWebVPN = true
@@ -1069,12 +1206,15 @@ final class CampusVenueStore: ObservableObject {
         ordersPage = 1
         ordersHasMore = false
         cancelingOrderId = nil
+        lastSilentOrdersSyncAt = nil
         api.resetForLogout()
+        onOrdersUpdated?()
         await loadVenues(force: true)
     }
 
     func resetForLogout() {
-        loadGeneration += 1
+        venuesLoadGeneration += 1
+        ordersLoadGeneration += 1
         sessionGeneration += 1
         api.resetForLogout()
         venues = []
@@ -1085,33 +1225,36 @@ final class CampusVenueStore: ObservableObject {
         isLoadingOrders = false
         isLoadingMoreOrders = false
         cancelingOrderId = nil
+        lastSilentOrdersSyncAt = nil
+        UserDefaults.standard.removeObject(forKey: Self.cachedOrdersKey)
         requiresLogin = false
         errorMessage = nil
         statusBanner = nil
+        onOrdersUpdated?()
     }
 
     func loadVenues(force: Bool = false) async {
         if !force && !venues.isEmpty { return }
-        loadGeneration += 1
-        let gen = loadGeneration
+        venuesLoadGeneration += 1
+        let gen = venuesLoadGeneration
         isLoadingVenues = true
         errorMessage = nil
         requiresLogin = false
-        defer { if gen == loadGeneration { isLoadingVenues = false } }
+        defer { if gen == venuesLoadGeneration { isLoadingVenues = false } }
 
         do {
             let list = try await api.fetchVenueList()
-            guard gen == loadGeneration else { return }
+            guard gen == venuesLoadGeneration else { return }
             venues = list
             usingWebVPN = api.usingWebVPN
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
-            guard gen == loadGeneration else { return }
+            guard gen == venuesLoadGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看体育场馆。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
-            guard gen == loadGeneration else { return }
+            guard gen == venuesLoadGeneration else { return }
             usingWebVPN = api.usingWebVPN
             errorMessage = error.localizedDescription
         }
@@ -1128,30 +1271,55 @@ final class CampusVenueStore: ObservableObject {
         }
     }
 
-    func loadOrders(force: Bool = false) async {
-        if !force && !orders.isEmpty { return }
-        loadGeneration += 1
-        let gen = loadGeneration
-        isLoadingOrders = true
-        errorMessage = nil
-        requiresLogin = false
-        defer { if gen == loadGeneration { isLoadingOrders = false } }
-
+    func refreshOrdersSilently(force: Bool = false) async {
+        guard !isLoadingOrders else { return }
+        if !force, let last = lastSilentOrdersSyncAt, Date().timeIntervalSince(last) < 300 {
+            return
+        }
+        ordersLoadGeneration += 1
+        let gen = ordersLoadGeneration
         do {
             let pageData = try await api.fetchOrders(page: 1, pageSize: 20)
-            guard gen == loadGeneration else { return }
+            guard gen == ordersLoadGeneration else { return }
             orders = pageData.orders
             ordersPage = 1
             ordersHasMore = pageData.hasMore
             usingWebVPN = api.usingWebVPN
+            lastSilentOrdersSyncAt = Date()
+            persistCachedOrders()
+            onOrdersUpdated?()
+        } catch {
+            // Silent background refresh never surfaces login/network banners
+        }
+    }
+
+    func loadOrders(force: Bool = false) async {
+        if !force && !orders.isEmpty { return }
+        ordersLoadGeneration += 1
+        let gen = ordersLoadGeneration
+        isLoadingOrders = true
+        errorMessage = nil
+        requiresLogin = false
+        defer { if gen == ordersLoadGeneration { isLoadingOrders = false } }
+
+        do {
+            let pageData = try await api.fetchOrders(page: 1, pageSize: 20)
+            guard gen == ordersLoadGeneration else { return }
+            orders = pageData.orders
+            ordersPage = 1
+            ordersHasMore = pageData.hasMore
+            usingWebVPN = api.usingWebVPN
+            lastSilentOrdersSyncAt = Date()
+            persistCachedOrders()
+            onOrdersUpdated?()
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
-            guard gen == loadGeneration else { return }
+            guard gen == ordersLoadGeneration else { return }
             requiresLogin = true
             errorMessage = "请先登录统一身份认证后查看场馆订单。"
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
-            guard gen == loadGeneration else { return }
+            guard gen == ordersLoadGeneration else { return }
             usingWebVPN = api.usingWebVPN
             errorMessage = error.localizedDescription
         }
@@ -1159,23 +1327,25 @@ final class CampusVenueStore: ObservableObject {
 
     func loadMoreOrders() async {
         guard !isLoadingOrders, !isLoadingMoreOrders, ordersHasMore else { return }
-        let gen = loadGeneration
+        let gen = ordersLoadGeneration
         isLoadingMoreOrders = true
-        defer { if gen == loadGeneration { isLoadingMoreOrders = false } }
+        defer { if gen == ordersLoadGeneration { isLoadingMoreOrders = false } }
 
         let nextPage = ordersPage + 1
         do {
             let pageData = try await api.fetchOrders(page: nextPage, pageSize: 20)
-            guard gen == loadGeneration else { return }
+            guard gen == ordersLoadGeneration else { return }
             let existingIDs = Set(orders.map(\.orderId))
             let unique = pageData.orders.filter { !existingIDs.contains($0.orderId) }
             orders.append(contentsOf: unique)
             ordersPage = nextPage
             ordersHasMore = pageData.hasMore
+            persistCachedOrders()
+            onOrdersUpdated?()
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
-            guard gen == loadGeneration else { return }
+            guard gen == ordersLoadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -1220,10 +1390,15 @@ private struct VenueIdentifiableURL: Identifiable {
 
 struct CampusVenueView: View {
     @ObservedObject var venueStore: CampusVenueStore
-    @State private var activeTab = 0 // 0: 场馆余位, 1: 我的订单
+    @State private var activeTab: Int
     @State private var selectedVenue: SportsVenue?
     @State private var webSheetTarget: VenueIdentifiableURL?
     @State private var cancelTargetOrder: VenueOrderInfo?
+
+    init(venueStore: CampusVenueStore, initialTab: Int = 0) {
+        self.venueStore = venueStore
+        _activeTab = State(initialValue: initialTab)
+    }
 
     var body: some View {
         ScrollView {
@@ -1266,10 +1441,13 @@ struct CampusVenueView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    webSheetTarget = VenueIdentifiableURL(
-                        title: "体育场馆官网",
-                        url: venueStore.api.portalWebURL
-                    )
+                    Task {
+                        await venueStore.api.syncCookiesToWebKit()
+                        webSheetTarget = VenueIdentifiableURL(
+                            title: "体育场馆官网",
+                            url: venueStore.api.portalWebURL
+                        )
+                    }
                 } label: {
                     Image(systemName: "safari")
                 }
@@ -1284,7 +1462,11 @@ struct CampusVenueView: View {
             }
         }
         .task {
-            await venueStore.loadVenues()
+            if activeTab == 0 {
+                await venueStore.loadVenues()
+            } else {
+                await venueStore.loadOrders()
+            }
         }
         .onChange(of: activeTab) { _, newTab in
             if newTab == 1 {
@@ -1294,7 +1476,9 @@ struct CampusVenueView: View {
         .sheet(item: $selectedVenue) { venue in
             VenueSlotDetailSheet(venue: venue, venueStore: venueStore)
         }
-        .sheet(item: $webSheetTarget) { item in
+        .sheet(item: $webSheetTarget, onDismiss: {
+            Task { await venueStore.loadOrders(force: true) }
+        }) { item in
             SharedSessionWebSheet(url: item.url, title: item.title)
         }
         .alert("确认取消该订单？", isPresented: Binding(
@@ -1418,6 +1602,25 @@ struct CampusVenueView: View {
 
     @ViewBuilder
     private var ordersSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: $venueStore.autoSyncToAgenda) {
+                Text("预约自动加入日程")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.campusInk)
+            }
+            .tint(Color.campusTeal)
+
+            Text(
+                venueStore.autoSyncToAgenda
+                    ? "已自动同步 \(venueStore.activeBookedSlots.count) 项有效场馆预约到日程、首页与提醒"
+                    : "已关闭自动同步，场馆订单不再显示在日程中"
+            )
+            .font(.caption2)
+            .foregroundStyle(Color.campusMuted)
+        }
+        .padding(14)
+        .campusCard()
+
         if venueStore.isLoadingOrders && venueStore.orders.isEmpty {
             ProgressView("正在加载场馆订单…")
                 .frame(maxWidth: .infinity)
@@ -1436,10 +1639,13 @@ struct CampusVenueView: View {
                         order: order,
                         isCanceling: venueStore.cancelingOrderId == order.orderId,
                         onPay: {
-                            webSheetTarget = VenueIdentifiableURL(
-                                title: "订单支付",
-                                url: venueStore.api.orderWebPaymentURL(orderId: order.orderId)
-                            )
+                            Task {
+                                await venueStore.api.syncCookiesToWebKit()
+                                webSheetTarget = VenueIdentifiableURL(
+                                    title: "订单支付",
+                                    url: venueStore.api.orderWebPaymentURL(orderId: order.orderId)
+                                )
+                            }
                         },
                         onCancel: {
                             cancelTargetOrder = order
@@ -1828,7 +2034,9 @@ struct VenueSlotDetailSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
-            .sheet(item: $webBookingTarget) { item in
+            .sheet(item: $webBookingTarget, onDismiss: {
+                Task { await venueStore.loadOrders(force: true) }
+            }) { item in
                 SharedSessionWebSheet(url: item.url, title: item.title)
             }
             .task {

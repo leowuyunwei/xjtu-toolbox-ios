@@ -177,10 +177,8 @@ final class CampusLiveActivityStore: ObservableObject {
         let dayStart = cal.startOfDay(for: now)
         let sHour = max(0, min(23, item.sortMinute / 60))
         let sMin = max(0, min(59, item.sortMinute % 60))
-        let eHour = max(0, min(23, min(23 * 60 + 59, item.endMinute) / 60))
-        let eMin = max(0, min(59, min(23 * 60 + 59, item.endMinute) % 60))
         guard let startDate = cal.date(bySettingHour: sHour, minute: sMin, second: 0, of: dayStart),
-              let rawEnd = cal.date(bySettingHour: eHour, minute: eMin, second: 0, of: dayStart) else {
+              let rawEnd = cal.date(byAdding: .minute, value: max(item.sortMinute + 1, min(24 * 60, item.endMinute)), to: dayStart) else {
             return
         }
         let endDate = max(startDate.addingTimeInterval(60), rawEnd)
@@ -333,7 +331,7 @@ final class CampusLiveActivityStore: ObservableObject {
             soundLabel: soundLabel,
             soundIcon: soundIcon
         )
-        let content = ActivityContent(state: state, staleDate: isPaused ? nil : safeEnd.addingTimeInterval(120))
+        let content = ActivityContent(state: state, staleDate: isPaused ? nil : safeEnd)
         let existing = Activity<CampusFocusActivityAttributes>.activities
         if let first = existing.first, first.attributes.sessionTitle == sessionTitle {
             await first.update(content)
@@ -442,6 +440,8 @@ final class CampusLiveActivityStore: ObservableObject {
             return ("exam", "pink")
         case .custom(let ev):
             return ("custom", ev.colorTag.rawValue)
+        case .venue:
+            return ("venue", "teal")
         }
     }
 }

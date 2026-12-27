@@ -4,6 +4,7 @@ import SwiftUI
 
 struct CampusGlobalSearchSheet: View {
     @EnvironmentObject private var store: CampusStore
+    @EnvironmentObject private var theme: ThemeStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var query: String = ""
@@ -35,13 +36,29 @@ struct CampusGlobalSearchSheet: View {
     private var matchesPayCodeShortcut: Bool {
         let q = trimmedQuery.lowercased()
         guard !q.isEmpty else { return false }
-        return ["付款码", "二维码", "条形码", "付钱", "刷饭卡", "pay", "barcode"].contains(where: { $0.contains(q) || q.contains($0) })
+        if q.allSatisfy(\.isASCII) {
+            guard q.count >= 2 else { return false }
+            return ["pay", "barcode"].contains(where: { $0.hasPrefix(q) || q.contains($0) })
+        }
+        if q.count == 1 { return ["付", "码"].contains(q) }
+        return ["付款码", "二维码", "条形码", "付钱", "刷饭卡"].contains(where: { $0.contains(q) || q.contains($0) })
     }
 
     private var matchesMealReportShortcut: Bool {
         let q = trimmedQuery.lowercased()
-        guard !q.isEmpty else { return false }
+        guard !q.isEmpty, q.count >= 2 else { return false }
         return ["干饭人", "账单", "消费洞察", "吃啥", "食堂统计"].contains(where: { $0.contains(q) || q.contains($0) })
+    }
+
+    private var matchedVenueBookings: [VenueBookedSlot] {
+        let q = trimmedQuery.lowercased()
+        guard q.count >= 2 else { return [] }
+        return Array(store.venue.activeBookedSlots.filter {
+            $0.venueName.lowercased().contains(q)
+                || $0.areaName.lowercased().contains(q)
+                || $0.dateString.contains(q)
+                || "场馆预约".contains(q)
+        }.prefix(5))
     }
 
     private var matchedCourses: [Course] {
@@ -124,6 +141,7 @@ struct CampusGlobalSearchSheet: View {
             || !matchedExams.isEmpty
             || !matchedTodos.isEmpty
             || !matchedCustomEvents.isEmpty
+            || !matchedVenueBookings.isEmpty
             || !matchedGrades.isEmpty
             || !matchedPlaces.isEmpty
     }
@@ -155,7 +173,7 @@ struct CampusGlobalSearchSheet: View {
                         if !matchedCourses.isEmpty {
                             coursesSection
                         }
-                        if !matchedExams.isEmpty || !matchedTodos.isEmpty || !matchedCustomEvents.isEmpty {
+                        if !matchedExams.isEmpty || !matchedTodos.isEmpty || !matchedCustomEvents.isEmpty || !matchedVenueBookings.isEmpty {
                             scheduleAndTodosSection
                         }
                         if !matchedPlaces.isEmpty {
@@ -182,6 +200,8 @@ struct CampusGlobalSearchSheet: View {
             }
             .sheet(isPresented: $showPaySheet) {
                 PaymentBarcodeSheet(card: store.card)
+                    .environmentObject(store)
+                    .environmentObject(theme)
             }
             .sheet(item: $selectedCourse) { course in
                 CourseDetailSheet(
@@ -190,6 +210,7 @@ struct CampusGlobalSearchSheet: View {
                     lms: store.lms
                 )
                 .environmentObject(store)
+                .environmentObject(theme)
             }
             .sheet(item: $webTarget) { target in
                 SharedSessionWebSheet(url: target.url, title: target.title)
@@ -366,7 +387,14 @@ struct CampusGlobalSearchSheet: View {
 
     private var scheduleAndTodosSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(title: "考试 · 待办 · 自建日程", subtitle: "匹配 \(matchedExams.count + matchedTodos.count + matchedCustomEvents.count) 项")
+            SectionTitle(title: "考试 · 待办 · 日程 · 场馆", subtitle: "匹配 \(matchedExams.count + matchedTodos.count + matchedCustomEvents.count + matchedVenueBookings.count) 项")
+            ForEach(matchedVenueBookings) { slot in
+                NavigationLink(destination: CampusVenueView(venueStore: store.venue, initialTab: 1)) {
+                    let sub = [slot.dateString, slot.timeRangeText, slot.areaName].filter { !$0.isEmpty }.joined(separator: " · ")
+                    searchRow(icon: "sportscourt.fill", color: slot.isPendingPayment ? Color.campusOrange : Color.campusTeal, title: slot.venueName, subtitle: sub)
+                }
+                .buttonStyle(.plain)
+            }
             ForEach(matchedExams) { exam in
                 NavigationLink(destination: ExamScheduleView()) {
                     let sub = [exam.examDate, exam.examTime, exam.location].filter { !$0.isEmpty }.joined(separator: " · ")

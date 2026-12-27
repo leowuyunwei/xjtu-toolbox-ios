@@ -567,6 +567,7 @@ struct AgendaItem: Identifiable, Equatable {
         case course(Course)
         case exam(Exam)
         case custom(CustomScheduleEvent)
+        case venue(VenueBookedSlot)
     }
 
     let id: String
@@ -623,6 +624,7 @@ struct AgendaDayIndicators: Equatable {
     let hasCourse: Bool
     let hasExam: Bool
     let hasCustom: Bool
+    let hasVenue: Bool
 }
 
 enum ScheduleChangeKind: String, Codable, Equatable {
@@ -886,6 +888,12 @@ final class CampusStore: ObservableObject {
         venue.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
         }
+        venue.onOrdersUpdated = { [weak self] in
+            guard let self else { return }
+            self.objectWillChange.send()
+            self.resyncRemindersIfEnabled()
+            self.syncAgendaLiveActivityIfEnabled()
+        }
         schoolCourse.onAttemptSilentCasRenewal = { [weak self] in
             await self?.api.attemptSilentCasRenewal() ?? false
         }
@@ -1089,6 +1097,7 @@ final class CampusStore: ObservableObject {
             Task { await self.lms.refreshTodosSilently() }
             Task { await self.inbox.load(force: false) }
             Task { await self.syncTodayAttendanceAndAlerts(force: false) }
+            Task { await self.venue.refreshOrdersSilently() }
         case .loginRequired:
             isAuthenticated = false
             refreshSavedAccountSummary()
@@ -1116,6 +1125,7 @@ final class CampusStore: ObservableObject {
             Task { await self.lms.refreshTodosSilently() }
             Task { await self.inbox.load(force: false) }
             Task { await self.syncTodayAttendanceAndAlerts(force: false) }
+            Task { await self.venue.refreshOrdersSilently() }
         }
     }
 
@@ -1373,6 +1383,7 @@ final class CampusStore: ObservableObject {
         resyncRemindersIfEnabled()
         syncAgendaLiveActivityIfEnabled()
         Task { await self.syncTodayAttendanceAndAlerts(force: false) }
+        Task { await self.venue.refreshOrdersSilently() }
 
         if !failures.isEmpty {
             statusMessage = failures.joined(separator: "；")
@@ -1443,6 +1454,7 @@ final class CampusStore: ObservableObject {
         customEvents = sortCustomEvents(next)
         saveCustomEvents()
         resyncRemindersIfEnabled()
+        syncAgendaLiveActivityIfEnabled()
     }
 
     func updateCustomEvent(_ event: CustomScheduleEvent) {
@@ -1455,12 +1467,14 @@ final class CampusStore: ObservableObject {
         customEvents = sortCustomEvents(next)
         saveCustomEvents()
         resyncRemindersIfEnabled()
+        syncAgendaLiveActivityIfEnabled()
     }
 
     func deleteCustomEvent(id: String) {
         customEvents.removeAll { $0.id == id }
         saveCustomEvents()
         resyncRemindersIfEnabled()
+        syncAgendaLiveActivityIfEnabled()
     }
 
     func resyncRemindersIfEnabled() {
@@ -1475,7 +1489,8 @@ final class CampusStore: ObservableObject {
             termMonday: termMondayDate(),
             totalWeeks: totalWeeks,
             lmsTodos: lms.todos,
-            customEvents: customEvents
+            customEvents: customEvents,
+            venueBookings: venue.activeBookedSlots
         )
     }
 
@@ -1706,6 +1721,23 @@ final class CampusStore: ObservableObject {
             ))
         }
 
+        // 4. Sports venue bookings auto-synced from orders
+        for slot in venue.activeBookedSlots where slot.dateString == dateKey {
+            result.append(AgendaItem(
+                id: "venue-\(slot.id)",
+                title: slot.venueName,
+                subtitle: slot.isPendingPayment ? "待支付 · 请前往体育场馆完成付款" : "体育场馆已预订 · 自动同步",
+                location: slot.areaName.isEmpty ? slot.venueName : slot.areaName,
+                timeRangeText: slot.timeRangeText,
+                sortMinute: slot.startMinute,
+                endMinute: slot.endMinute,
+                isAllDay: false,
+                badgeLabel: "场馆",
+                accentColor: slot.isPendingPayment ? Color.campusOrange : Color.campusTeal,
+                kind: .venue(slot)
+            ))
+        }
+
         return result.sorted { lhs, rhs in
             if lhs.sortMinute != rhs.sortMinute { return lhs.sortMinute < rhs.sortMinute }
             return lhs.title < rhs.title
@@ -1746,7 +1778,8 @@ final class CampusStore: ObservableObject {
             return Self.campusDateString(from: d) == dateKey
         }
         let hasCustom = customEvents.contains { $0.dateString == dateKey }
-        return AgendaDayIndicators(hasCourse: hasCourse, hasExam: hasExam, hasCustom: hasCustom)
+        let hasVenue = venue.activeBookedSlots.contains { $0.dateString == dateKey }
+        return AgendaDayIndicators(hasCourse: hasCourse, hasExam: hasExam, hasCustom: hasCustom, hasVenue: hasVenue)
     }
 
     func upcomingAgendaGroups(daysAhead: Int = 14) -> [AgendaDayGroup] {
@@ -1779,6 +1812,16 @@ final class CampusStore: ObservableObject {
         }
         for ev in customEvents {
             if let d = ExamCountdown.parseDate(ev.dateString) {
+                let day = cal.startOfDay(for: d)
+                let key = Self.campusDateString(from: day)
+                if day >= today && !seenDates.contains(key) {
+                    seenDates.insert(key)
+                    extraDates.append(day)
+                }
+            }
+        }
+        for slot in venue.activeBookedSlots {
+            if let d = ExamCountdown.parseDate(slot.dateString) {
                 let day = cal.startOfDay(for: d)
                 let key = Self.campusDateString(from: day)
                 if day >= today && !seenDates.contains(key) {

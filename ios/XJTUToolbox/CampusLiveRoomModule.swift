@@ -115,10 +115,21 @@ private final class LiveRoomRedirectDelegate: NSObject, URLSessionDataDelegate {
         }
         var next = request
         if isRewriteEnabled(),
-           let url = next.url,
-           url.host?.lowercased() != WebVPNCodec.institution,
-           let wrapped = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
-            next.url = wrapped
+           let url = next.url {
+            if url.host?.lowercased() != WebVPNCodec.institution,
+               let wrapped = URL(string: WebVPNCodec.toVpnURL(url.absoluteString)) {
+                next.url = wrapped
+            }
+            if let ref = next.value(forHTTPHeaderField: "Referer"),
+               !ref.isEmpty,
+               !WebVPNCodec.isWebVpnURL(ref) {
+                next.setValue(WebVPNCodec.toVpnURL(ref), forHTTPHeaderField: "Referer")
+            }
+            if let origin = next.value(forHTTPHeaderField: "Origin"),
+               !origin.isEmpty,
+               !WebVPNCodec.isWebVpnURL(origin) {
+                next.setValue(WebVPNCodec.gatewayOrigin, forHTTPHeaderField: "Origin")
+            }
         }
         record(next.url)
         if let targetURL = next.url {
@@ -244,13 +255,15 @@ final class CampusLiveRoomAPI {
                    let body = String(data: data, encoding: .utf8),
                    let auto = CasLoginPages.extractAutoSubmitForm(body, baseURL: finalURL) {
                     delegate.reset()
-                    var post = URLRequest(url: auto.actionURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
+                    let actionURL = URL(string: resolveURL(auto.actionURL.absoluteString)) ?? auto.actionURL
+                    var post = URLRequest(url: actionURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
                     post.httpMethod = "POST"
                     post.httpBody = Self.formEncoded(auto.fields).data(using: .utf8)
                     post.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
                     post.setValue(finalURL.absoluteString, forHTTPHeaderField: "Referer")
+                    post.setValue(usingWebVPN ? WebVPNCodec.gatewayOrigin : Self.baseURL, forHTTPHeaderField: "Origin")
                     post.setValue(CampusHTTPConstants.userAgent, forHTTPHeaderField: "User-Agent")
-                    if let header = cookieJar.cookieHeaderValue(for: auto.actionURL) {
+                    if let header = cookieJar.cookieHeaderValue(for: actionURL) {
                         post.setValue(header, forHTTPHeaderField: "Cookie")
                     }
                     let (_, postResp) = try await session.data(for: post)
@@ -272,10 +285,12 @@ final class CampusLiveRoomAPI {
             } catch CampusAPIError.loginRequired {
                 if !didTryRenewal {
                     didTryRenewal = true
-                    if await onAttemptSilentCasRenewal?() == true {
-                        await syncCookiesFromSystem()
-                        continue
+                    _ = await onAttemptSilentCasRenewal?()
+                    if usingWebVPN {
+                        _ = await CasAuthClient.ensureWebVpnGatewaySession(force: true, allowWebKit: true)
                     }
+                    await syncCookiesFromSystem()
+                    continue
                 }
                 throw CampusAPIError.loginRequired
             }

@@ -10,6 +10,7 @@ enum CampusReminderCategory: String, CaseIterable, Identifiable {
     case exam = "考试"
     case lms = "思源待办"
     case custom = "自建日程"
+    case venue = "场馆预约"
 
     var id: String { rawValue }
 
@@ -19,6 +20,7 @@ enum CampusReminderCategory: String, CaseIterable, Identifiable {
         case .exam: return "pencil.and.list.clipboard"
         case .lms: return "doc.text.fill"
         case .custom: return "calendar.badge.plus"
+        case .venue: return "sportscourt.fill"
         }
     }
 
@@ -28,6 +30,7 @@ enum CampusReminderCategory: String, CaseIterable, Identifiable {
         case .exam: return Color.campusPink
         case .lms: return Color.campusTeal
         case .custom: return Color.campusGreen
+        case .venue: return Color.campusTeal
         }
     }
 }
@@ -39,6 +42,7 @@ struct CampusReminderSettings: Codable, Equatable {
     var examEnabled: Bool = true
     var lmsEnabled: Bool = true
     var customEventEnabled: Bool = true
+    var venueEnabled: Bool = true
     var attendanceCheckInEnabled: Bool = true
 
     enum CodingKeys: String, CodingKey {
@@ -48,6 +52,7 @@ struct CampusReminderSettings: Codable, Equatable {
         case examEnabled
         case lmsEnabled
         case customEventEnabled
+        case venueEnabled
         case attendanceCheckInEnabled
     }
 
@@ -58,6 +63,7 @@ struct CampusReminderSettings: Codable, Equatable {
         examEnabled: Bool = true,
         lmsEnabled: Bool = true,
         customEventEnabled: Bool = true,
+        venueEnabled: Bool = true,
         attendanceCheckInEnabled: Bool = true
     ) {
         self.isEnabled = isEnabled
@@ -66,6 +72,7 @@ struct CampusReminderSettings: Codable, Equatable {
         self.examEnabled = examEnabled
         self.lmsEnabled = lmsEnabled
         self.customEventEnabled = customEventEnabled
+        self.venueEnabled = venueEnabled
         self.attendanceCheckInEnabled = attendanceCheckInEnabled
     }
 
@@ -77,6 +84,7 @@ struct CampusReminderSettings: Codable, Equatable {
         examEnabled = try c.decodeIfPresent(Bool.self, forKey: .examEnabled) ?? true
         lmsEnabled = try c.decodeIfPresent(Bool.self, forKey: .lmsEnabled) ?? true
         customEventEnabled = try c.decodeIfPresent(Bool.self, forKey: .customEventEnabled) ?? true
+        venueEnabled = try c.decodeIfPresent(Bool.self, forKey: .venueEnabled) ?? true
         attendanceCheckInEnabled = try c.decodeIfPresent(Bool.self, forKey: .attendanceCheckInEnabled) ?? true
     }
 }
@@ -180,7 +188,8 @@ final class CampusReminderStore: ObservableObject {
         termMonday: Date?,
         totalWeeks: Int,
         lmsTodos: [LmsTodoItem],
-        customEvents: [CustomScheduleEvent]
+        customEvents: [CustomScheduleEvent],
+        venueBookings: [VenueBookedSlot] = []
     ) async {
         resyncGeneration += 1
         let gen = resyncGeneration
@@ -226,7 +235,8 @@ final class CampusReminderStore: ObservableObject {
             termMonday: termMonday,
             totalWeeks: max(1, totalWeeks),
             lmsTodos: lmsTodos,
-            customEvents: customEvents
+            customEvents: customEvents,
+            venueBookings: venueBookings
         )
         .filter { $0.fireDate > earliestAllowed }
         .sorted { lhs, rhs in
@@ -400,7 +410,8 @@ final class CampusReminderStore: ObservableObject {
         termMonday: Date?,
         totalWeeks: Int,
         lmsTodos: [LmsTodoItem],
-        customEvents: [CustomScheduleEvent]
+        customEvents: [CustomScheduleEvent],
+        venueBookings: [VenueBookedSlot]
     ) -> [CampusScheduledReminderPreview] {
         var list: [CampusScheduledReminderPreview] = []
         let horizon30 = cal.date(byAdding: .day, value: 30, to: todayStart) ?? now.addingTimeInterval(30 * 86_400)
@@ -532,6 +543,28 @@ final class CampusReminderStore: ObservableObject {
             }
         }
 
+        // 5. Next 30 days of sports venue bookings (30 min before start)
+        if settings.venueEnabled {
+            for booking in venueBookings {
+                guard let day = ExamCountdown.parseDate(booking.dateString), day <= horizon30 else { continue }
+                let sh = max(0, min(23, booking.startMinute / 60))
+                let sm = max(0, min(59, booking.startMinute % 60))
+                guard let startAt = cal.date(bySettingHour: sh, minute: sm, second: 0, of: day),
+                      let fireAt = cal.date(byAdding: .minute, value: -30, to: startAt) else {
+                    continue
+                }
+                let areaSuffix = booking.areaName.isEmpty ? "" : " · \(booking.areaName)"
+                let venueHash = stableHash("venue|\(booking.id)")
+                list.append(CampusScheduledReminderPreview(
+                    id: "\(Self.idPrefix)venue.\(venueHash)",
+                    category: .venue,
+                    title: "场馆预约：\(booking.venueName)",
+                    body: "30 分钟后开始（\(booking.timeRangeText)）\(areaSuffix)",
+                    fireDate: fireAt
+                ))
+            }
+        }
+
         return list
     }
 
@@ -651,6 +684,18 @@ private struct CampusReminderSettingsContent: View {
                             }
                         }
                         .tint(Color.campusGreen)
+
+                        Divider()
+
+                        Toggle(isOn: $reminders.settings.venueEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("体育场馆预约提醒")
+                                Text("开场前 30 分钟提醒（含场地与时段）")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.campusMuted)
+                            }
+                        }
+                        .tint(Color.campusTeal)
                     }
                 }
                 .padding(16)

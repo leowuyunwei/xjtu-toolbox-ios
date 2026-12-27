@@ -120,6 +120,44 @@ final class CampusDownloadsStore: ObservableObject {
         scan()
     }
 
+    static func previewableURL(for item: CampusDownloadItem) -> URL {
+        guard item.url.pathExtension.lowercased() == "img" else { return item.url }
+        let fm = FileManager.default
+        let ext: String = {
+            guard let handle = try? FileHandle(forReadingFrom: item.url) else { return "jpg" }
+            defer { try? handle.close() }
+            let header = (try? handle.read(upToCount: 12)) ?? Data()
+            let bytes = [UInt8](header)
+            if bytes.count >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 {
+                return "png"
+            }
+            if bytes.count >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+                return "jpg"
+            }
+            if bytes.count >= 12
+                && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+                && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 {
+                return "webp"
+            }
+            return "jpg"
+        }()
+
+        let cacheDir = fm.temporaryDirectory.appendingPathComponent("CampusPreviewCache", isDirectory: true)
+        try? fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let baseName = item.url.deletingPathExtension().lastPathComponent
+        let dest = cacheDir.appendingPathComponent("\(baseName).\(ext)")
+        if let srcSize = (try? item.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           let dstSize = (try? dest.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           srcSize == dstSize {
+            return dest
+        }
+        try? fm.removeItem(at: dest)
+        if (try? fm.copyItem(at: item.url, to: dest)) != nil {
+            return dest
+        }
+        return item.url
+    }
+
     private func scanDirectory(_ dir: URL, category: CampusDownloadCategory) -> [CampusDownloadItem] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
@@ -300,10 +338,10 @@ struct CampusDownloadsView: View {
             downloads.scan()
         }
         .sheet(item: $previewItem) { item in
-            QuickLookPreviewSheet(url: item.url, embedInNavigation: true)
+            QuickLookPreviewSheet(url: CampusDownloadsStore.previewableURL(for: item), embedInNavigation: true)
         }
         .sheet(item: $shareItem) { item in
-            ActivityShareSheet(activityItems: [item.url])
+            ActivityShareSheet(activityItems: [CampusDownloadsStore.previewableURL(for: item)])
         }
         .alert("确认删除文件？", isPresented: Binding(
             get: { deleteTarget != nil },

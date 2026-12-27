@@ -8,6 +8,7 @@ struct AgendaView: View {
     @State private var editingEvent: CustomScheduleEvent?
     @State private var deletingEvent: CustomScheduleEvent?
     @State private var selectedCourse: Course?
+    @State private var showVenueOrders = false
 
     private let weekdayShort = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -56,10 +57,14 @@ struct AgendaView: View {
             }
             .padding(20)
         }
-        .safeRefreshable { await store.refreshFromUserAction() }
+        .safeRefreshable {
+            await store.refreshFromUserAction()
+            await store.venue.refreshOrdersSilently(force: true)
+        }
         .task {
             await store.refreshExamsIfNeeded()
             await store.holidays.loadIfNeeded()
+            Task { await store.venue.refreshOrdersSilently(force: false) }
         }
         .background(Color.campusCanvas.ignoresSafeArea())
         .navigationTitle("我的日程")
@@ -95,6 +100,9 @@ struct AgendaView: View {
         }
         .sheet(item: $selectedCourse) { course in
             CourseDetailSheet(course: course, scheduleChanges: store.scheduleChanges, lms: store.lms)
+        }
+        .navigationDestination(isPresented: $showVenueOrders) {
+            CampusVenueView(venueStore: store.venue, initialTab: 1)
         }
         .alert("确认删除日程？", isPresented: Binding(
             get: { deletingEvent != nil },
@@ -164,15 +172,18 @@ struct AgendaView: View {
         var courseCount = 0
         var examCount = 0
         var customCount = 0
+        var venueCount = 0
         for item in items {
             switch item.kind {
             case .course: courseCount += 1
             case .exam: examCount += 1
             case .custom: customCount += 1
+            case .venue: venueCount += 1
             }
         }
         let weekLabel = store.teachingWeek(for: selectedDate).map { "第 \($0) 周" } ?? "非授课周"
         let holidayName = store.holidays.holidayName(for: selectedDate)
+        let venueSuffix = venueCount > 0 ? " · 场馆 \(venueCount)" : ""
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
@@ -181,7 +192,7 @@ struct AgendaView: View {
                         .font(.title3.bold())
                         .foregroundStyle(Color.white)
                     HStack(spacing: 6) {
-                        Text("\(weekLabel) · 课程 \(courseCount) · 考试 \(examCount) · 自建 \(customCount)")
+                        Text("\(weekLabel) · 课程 \(courseCount) · 考试 \(examCount) · 自建 \(customCount)\(venueSuffix)")
                             .font(.caption)
                             .foregroundStyle(Color.white.opacity(0.86))
                         if let holidayName {
@@ -261,10 +272,11 @@ struct AgendaView: View {
                         .background(Color.campusCanvas, in: Circle())
                 }
                 Spacer()
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     legendDot(color: Color.campusBlue, label: "课程")
                     legendDot(color: Color.campusPink, label: "考试")
                     legendDot(color: Color.campusGreen, label: "自建")
+                    legendDot(color: Color.campusTeal, label: "场馆")
                 }
                 Spacer()
                 Button {
@@ -315,6 +327,9 @@ struct AgendaView: View {
                                 }
                                 if indicators.hasCustom {
                                     Circle().fill(isSelected ? Color.white : Color.campusGreen).frame(width: 4, height: 4)
+                                }
+                                if indicators.hasVenue {
+                                    Circle().fill(isSelected ? Color.white : Color.campusTeal).frame(width: 4, height: 4)
                                 }
                             }
                             .frame(height: 5)
@@ -373,7 +388,8 @@ struct AgendaView: View {
                     item: item,
                     onSelectCourse: { course in selectedCourse = course },
                     onEditCustom: { ev in editingEvent = ev },
-                    onDeleteCustom: { ev in deletingEvent = ev }
+                    onDeleteCustom: { ev in deletingEvent = ev },
+                    onSelectVenue: { showVenueOrders = true }
                 )
             }
         }
@@ -444,7 +460,8 @@ struct AgendaView: View {
                                 item: item,
                                 onSelectCourse: { course in selectedCourse = course },
                                 onEditCustom: { ev in editingEvent = ev },
-                                onDeleteCustom: { ev in deletingEvent = ev }
+                                onDeleteCustom: { ev in deletingEvent = ev },
+                                onSelectVenue: { showVenueOrders = true }
                             )
                         }
                     }
@@ -480,7 +497,8 @@ struct AgendaView: View {
                                 ),
                                 onSelectCourse: { _ in },
                                 onEditCustom: { _ in },
-                                onDeleteCustom: { _ in }
+                                onDeleteCustom: { _ in },
+                                onSelectVenue: {}
                             )
                         }
                     }
@@ -529,6 +547,7 @@ private struct AgendaItemCard: View {
     let onSelectCourse: (Course) -> Void
     let onEditCustom: (CustomScheduleEvent) -> Void
     let onDeleteCustom: (CustomScheduleEvent) -> Void
+    let onSelectVenue: () -> Void
 
     var body: some View {
         HStack(spacing: 13) {
@@ -591,6 +610,10 @@ private struct AgendaItemCard: View {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.campusMuted.opacity(0.65))
+            } else if case .venue = item.kind {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.campusMuted.opacity(0.65))
             }
         }
         .padding(15)
@@ -602,6 +625,8 @@ private struct AgendaItemCard: View {
                 onEditCustom(ev)
             case .course(let course):
                 onSelectCourse(course)
+            case .venue:
+                onSelectVenue()
             case .exam:
                 break
             }
