@@ -19,10 +19,16 @@ enum CampusBackgroundKeepAlive {
     static let taskIdentifier = "cn.xjtu.toolbox.ios.keepalive"
     private static var registered = false
     @MainActor private static weak var sharedAPI: CampusAPI?
+    @MainActor private static weak var sharedStore: CampusStore?
 
     @MainActor
     static func attach(api: CampusAPI) {
         sharedAPI = api
+    }
+
+    @MainActor
+    static func attach(store: CampusStore) {
+        sharedStore = store
     }
 
     static func registerHandler() {
@@ -60,6 +66,7 @@ enum CampusBackgroundKeepAlive {
         }
         let work = Task { @MainActor in
             await CampusLiveActivityStore.pruneExpiredActivitiesGlobal()
+            sharedStore?.syncAgendaLiveActivityIfEnabled()
             let api = sharedAPI ?? CampusAPI()
             let ok = await api.backgroundKeepAlive()
             finishOnce(ok)
@@ -89,6 +96,7 @@ struct XJTUToolboxApp: App {
                 .environmentObject(theme)
                 .onAppear {
                     CampusBackgroundKeepAlive.attach(api: store.api)
+                    CampusBackgroundKeepAlive.attach(store: store)
                 }
         }
     }

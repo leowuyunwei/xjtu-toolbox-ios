@@ -17,6 +17,7 @@ struct RootTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var activeLogin: LoginTarget?
     @State private var activeDeepLink: CampusDeepLinkDestination?
+    @State private var dismissedPayDeepLink = false
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -94,7 +95,17 @@ struct RootTabView: View {
                 handleDeepLink(target.lowercased())
             }
         }
-        .sheet(item: $activeDeepLink) { dest in
+        .sheet(item: $activeDeepLink, onDismiss: {
+            if dismissedPayDeepLink {
+                dismissedPayDeepLink = false
+                if store.isAuthenticated {
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        await store.card.refresh(silent: true)
+                    }
+                }
+            }
+        }) { dest in
             if dest == .pay {
                 PaymentBarcodeSheet(card: store.card)
                     .environmentObject(store)
@@ -146,6 +157,7 @@ struct RootTabView: View {
         case "library":
             activeDeepLink = .library
         case "pay":
+            dismissedPayDeepLink = true
             activeDeepLink = .pay
         case "map":
             activeDeepLink = .map
@@ -165,6 +177,7 @@ struct HomeView: View {
     @State private var showGlobalSearch = false
     @State private var showPaySheet = false
     @State private var showCustomizeShortcuts = false
+    @State private var venueEntryQR: VenueEntryQRPayload?
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
     private let weekdayNames = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -192,14 +205,33 @@ struct HomeView: View {
                 if store.isAuthenticated || !store.customEvents.isEmpty || store.isSyncingAfterLogin {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
                         let triggerKey = attendanceCheckpointKey(now: context.date)
+                        let windowKey = liveActivityWindowKey(now: context.date)
                         nextAgendaHeroCard(now: context.date)
                             .task(id: triggerKey) {
                                 guard store.isAuthenticated, !triggerKey.isEmpty else { return }
                                 let shouldForce = triggerKey.hasSuffix("|pre5") || triggerKey.hasSuffix("|post3")
                                 await store.syncTodayAttendanceAndAlerts(force: shouldForce, now: context.date)
                             }
+                            .task(id: windowKey) {
+                                guard store.liveActivity.autoSyncAgenda, !windowKey.isEmpty else { return }
+                                store.syncAgendaLiveActivityIfEnabled(now: context.date)
+                            }
                     }
                 }
+
+                HomeTodayVenueQuickCard(
+                    venue: store.venue,
+                    heroVenueOrderId: {
+                        if let next = store.remainingAgendaItemsToday(now: .now).first,
+                           case .venue(let slot) = next.kind {
+                            return slot.orderId
+                        }
+                        return nil
+                    }(),
+                    onShowQR: { payload in
+                        venueEntryQR = payload
+                    }
+                )
 
                 if !store.isAuthenticated && !store.isSyncingAfterLogin {
                     LoginPrompt(title: "登录校园账号", detail: "同步课表、成绩、考试与思源学堂。", target: .jwxt)
@@ -311,8 +343,17 @@ struct HomeView: View {
                 .environmentObject(store)
                 .environmentObject(theme)
         }
-        .sheet(isPresented: $showPaySheet) {
+        .sheet(isPresented: $showPaySheet, onDismiss: {
+            guard store.isAuthenticated else { return }
+            Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await store.card.refresh(silent: true)
+            }
+        }) {
             PaymentBarcodeSheet(card: store.card)
+        }
+        .sheet(item: $venueEntryQR) { payload in
+            VenueEntryQRSheet(payload: payload, venueAPI: store.venue.api)
         }
         .sheet(isPresented: $showCustomizeShortcuts) {
             HomeServiceCustomizeSheet(shortcuts: shortcuts)
@@ -407,6 +448,16 @@ struct HomeView: View {
             return "\(dayKey)|\(course.id)|init"
         }
         return ""
+    }
+
+    private func liveActivityWindowKey(now: Date) -> String {
+        guard store.liveActivity.autoSyncAgenda else { return "" }
+        guard let next = store.remainingAgendaItemsToday(now: now).first(where: { !$0.isAllDay }),
+              let win = CampusLiveActivityStore.agendaWindowDates(for: next, now: now) else {
+            return ""
+        }
+        let inWindow = CampusLiveActivityStore.isWithinAgendaLeadWindow(startDate: win.start, endDate: win.end, now: now)
+        return "\(next.id)|\(inWindow)"
     }
 
     private func nextAgendaHeroCard(now: Date) -> some View {
@@ -530,6 +581,10 @@ struct HomeView: View {
                                 Task { await store.syncTodayAttendanceAndAlerts(force: true, now: now) }
                             }
                         )
+                    } else if case .venue(let slot) = next.kind, slot.canShowEntryQR {
+                        HomeVenueEntryStrip(slot: slot) {
+                            venueEntryQR = VenueEntryQRPayload(slot: slot)
+                        }
                     }
 
                     HStack(alignment: .center, spacing: 10) {
@@ -553,7 +608,7 @@ struct HomeView: View {
 
                         if !next.isAllDay {
                             let after = remaining.count > 1 ? remaining[1] : nil
-                            HomeLiveActivityToggleRow(live: store.liveActivity, item: next, nextItem: after)
+                            HomeLiveActivityToggleRow(live: store.liveActivity, item: next, nextItem: after, now: now)
                         }
                     }
                 }
@@ -1835,7 +1890,7 @@ private struct AppearanceSettingsCard: View {
 
 private enum AppMetadata {
     static var shortVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.43"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.4.44"
     }
 }
 
@@ -2014,35 +2069,144 @@ private struct HomeCourseAttendanceStrip: View {
     }
 }
 
+private struct HomeVenueEntryStrip: View {
+    let slot: VenueBookedSlot
+    let onShowQR: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "qrcode")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(Color.white.opacity(0.20), in: RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("场馆入场二维码 · \(slot.orderId)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                let sub = [slot.venueName, slot.areaName, slot.timeRangeText]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+                Text(sub)
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.86))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button(action: onShowQR) {
+                Text("出示入场码")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(Color.campusTeal)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("出示体育场馆入场二维码")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.white.opacity(0.24), lineWidth: 1)
+        )
+    }
+}
+
+private struct HomeTodayVenueQuickCard: View {
+    @ObservedObject var venue: CampusVenueStore
+    let heroVenueOrderId: String?
+    let onShowQR: (VenueEntryQRPayload) -> Void
+
+    var body: some View {
+        if let slot = venue.todayUpcomingEntrySlot, slot.orderId != heroVenueOrderId {
+            HStack(spacing: 12) {
+                Image(systemName: "sportscourt.fill")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 42, height: 42)
+                    .background(Color.campusTeal, in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("今日场馆预约 · \(slot.timeRangeText)")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(Color.campusInk)
+                        .lineLimit(1)
+                    Text([slot.venueName, slot.areaName].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(Color.campusMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    onShowQR(VenueEntryQRPayload(slot: slot))
+                } label: {
+                    Label("入场码", systemImage: "qrcode")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(Color.campusTeal, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(14)
+            .campusCard()
+        }
+    }
+}
+
 private struct HomeLiveActivityToggleRow: View {
     @ObservedObject var live: CampusLiveActivityStore
     let item: AgendaItem
     let nextItem: AgendaItem?
+    let now: Date
 
     var body: some View {
         let isActive = (live.activeAgendaTitle == item.title && live.activeAgendaLocation == item.location)
+        let isScheduled = (!isActive && live.scheduledAgendaTitle == item.title)
+        let withinWindow: Bool = {
+            guard let win = CampusLiveActivityStore.agendaWindowDates(for: item, now: now) else { return false }
+            return CampusLiveActivityStore.isWithinAgendaLeadWindow(startDate: win.start, endDate: win.end, now: now)
+        }()
+        let labelText: String = {
+            if isActive { return "灵动岛中" }
+            if isScheduled, let start = live.scheduledAgendaStartDate {
+                return "约 \(CampusLiveActivityStore.activationTimeText(for: start)) 上岛"
+            }
+            return withinWindow ? "上岛" : "30分前上岛"
+        }()
+        let iconName: String = {
+            if isActive { return "dot.radiowaves.left.and.right" }
+            if isScheduled { return "clock.badge.checkmark" }
+            return "rectangle.topthird.inset.filled"
+        }()
+
         Button {
             Task {
                 if isActive {
                     await live.endAgendaActivities()
+                } else if isScheduled {
+                    live.cancelScheduledAgendaActivation()
                 } else {
-                    await live.startOrUpdateAgenda(item: item, nextItem: nextItem)
+                    await live.startOrUpdateAgenda(item: item, nextItem: nextItem, now: now, isAuto: false)
                 }
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: isActive ? "dot.radiowaves.left.and.right" : "rectangle.topthird.inset.filled")
+                Image(systemName: iconName)
                     .font(.caption2.weight(.bold))
-                Text(isActive ? "灵动岛中" : "上岛")
+                Text(labelText)
                     .font(.caption2.weight(.semibold))
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(isActive ? Color.white.opacity(0.28) : Color.white.opacity(0.16), in: Capsule())
+            .background((isActive || isScheduled) ? Color.white.opacity(0.28) : Color.white.opacity(0.16), in: Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isActive ? "结束灵动岛日程提醒" : "将日程固定到灵动岛")
+        .accessibilityLabel(isActive ? "结束灵动岛日程提醒" : (isScheduled ? "取消预约上岛" : "预约或立即上岛"))
     }
 }
 
@@ -2091,7 +2255,7 @@ struct AboutView: View {
                     Text("关于应用")
                         .font(.headline)
                         .foregroundStyle(Color.campusInk)
-                    Text("陪伴交大日常的校园助手，整合全局超级搜索与首页快捷服务定制、Siri 与快捷指令（含下一节课与场馆预约播报）、课表色板自定义、课表日程/体育场馆预约自动同步/节假日/智能提醒、灵动岛与锁屏实时活动、教务处原图校历、四校区离线地图与步行导航、学期学业报告、全校开课与培养方案、电子成绩单、课程考勤与人脸签到流水、教材与学辅资料库、离线文件中心、成绩分项与绩点模拟、智慧教室实时人数与空闲教室（支持常用教学楼收藏）、图书馆选座与体育场馆、思源学堂、校园卡/加餐券/消费洞察与干饭人账单、校车黄页、电脑扫码登录、评教体测、校园消息活动、西交 GPA 2048 及情绪舒缓空间。")
+                    Text("陪伴交大日常的校园助手，整合全局超级搜索与首页快捷服务定制、Siri 与快捷指令（含下一节课与场馆预约播报）、课表色板自定义、课表日程/体育场馆预约自动同步与入场二维码/节假日/智能提醒、灵动岛与锁屏实时活动（开场前 30 分钟自动上岛）、教务处原图校历、四校区离线地图与步行导航、学期学业报告、全校开课与培养方案、电子成绩单、课程考勤与人脸签到流水、教材与学辅资料库、离线文件中心、成绩分项与绩点模拟、智慧教室实时人数与空闲教室（支持常用教学楼收藏）、图书馆选座与体育场馆、思源学堂、校园卡自动同步/加餐券/消费洞察与干饭人账单、校车黄页、电脑扫码登录、评教体测、校园消息活动、西交 GPA 2048 及情绪舒缓空间。")
                         .font(.subheadline)
                         .foregroundStyle(Color.campusMuted)
                         .fixedSize(horizontal: false, vertical: true)

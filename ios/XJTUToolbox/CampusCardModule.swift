@@ -632,6 +632,7 @@ final class CampusCardStore: ObservableObject {
     @Published private(set) var isLoadingMore = false
     @Published private(set) var isLoadingAllPages = false
     @Published private(set) var loadedAllPagesProgress: Int = 0
+    @Published private(set) var lastUpdatedAt: Date?
     @Published var errorMessage: String?
     @Published var selectedRange: CampusCardRange = .days30
 
@@ -645,6 +646,7 @@ final class CampusCardStore: ObservableObject {
     private var refreshGeneration = 0
     private static let infoCacheKey = "campus.card.info.v1"
     private static let txCacheKey = "campus.card.tx.v1"
+    private static let updatedAtKey = "campus.card.lastUpdatedAt.v1"
 
     init() {
         if let d = UserDefaults.standard.data(forKey: Self.infoCacheKey),
@@ -654,6 +656,10 @@ final class CampusCardStore: ObservableObject {
         if let td = UserDefaults.standard.data(forKey: Self.txCacheKey),
            let txs = try? JSONDecoder().decode([CampusCardTransaction].self, from: td) {
             transactions = txs
+        }
+        let ts = UserDefaults.standard.double(forKey: Self.updatedAtKey)
+        if ts > 0 {
+            lastUpdatedAt = Date(timeIntervalSince1970: ts)
         }
     }
 
@@ -679,13 +685,24 @@ final class CampusCardStore: ObservableObject {
         isLoadingMore = false
         isLoadingAllPages = false
         loadedAllPagesProgress = 0
+        lastUpdatedAt = nil
         errorMessage = nil
         UserDefaults.standard.removeObject(forKey: Self.infoCacheKey)
         UserDefaults.standard.removeObject(forKey: Self.txCacheKey)
+        UserDefaults.standard.removeObject(forKey: Self.updatedAtKey)
         api.resetForLogout()
     }
 
-    func refresh() async {
+    func refreshIfStale(minInterval: TimeInterval = 120, silent: Bool = false) async {
+        guard !isLoading, !isLoadingAllPages else { return }
+        if minInterval > 0, cardInfo != nil, let last = lastUpdatedAt,
+           Date().timeIntervalSince(last) < minInterval {
+            return
+        }
+        await refresh(silent: silent)
+    }
+
+    func refresh(silent: Bool = false) async {
         refreshGeneration += 1
         let gen = refreshGeneration
         let targetRange = selectedRange
@@ -693,7 +710,9 @@ final class CampusCardStore: ObservableObject {
         isLoadingMore = false
         isLoadingAllPages = false
         loadedAllPagesProgress = 0
-        errorMessage = nil
+        if !silent {
+            errorMessage = nil
+        }
         defer {
             if gen == refreshGeneration {
                 isLoading = false
@@ -715,6 +734,10 @@ final class CampusCardStore: ObservableObject {
             currentPage = 1
             totalCount = res.total
             transactions = res.items
+            errorMessage = nil
+            let now = Date()
+            lastUpdatedAt = now
+            UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.updatedAtKey)
             if let td = try? JSONEncoder().encode(res.items) {
                 UserDefaults.standard.set(td, forKey: Self.txCacheKey)
             }
@@ -754,13 +777,17 @@ final class CampusCardStore: ObservableObject {
         } catch CampusAPIError.loginRequired, CampusAPIError.authenticationFailure {
             guard gen == refreshGeneration else { return }
             isLoadingAllPages = false
-            errorMessage = "请先登录统一身份认证以同步校园卡实时数据。"
+            if !silent || cardInfo == nil {
+                errorMessage = "请先登录统一身份认证以同步校园卡实时数据。"
+            }
         } catch where CampusAPI.isCancellationError(error) {
             return
         } catch {
             guard gen == refreshGeneration else { return }
             isLoadingAllPages = false
-            errorMessage = error.localizedDescription
+            if !silent || cardInfo == nil {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

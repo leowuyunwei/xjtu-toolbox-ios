@@ -10,6 +10,7 @@ struct AgendaView: View {
     @State private var deletingEvent: CustomScheduleEvent?
     @State private var selectedCourse: Course?
     @State private var showVenueOrders = false
+    @State private var entryQRTarget: VenueEntryQRPayload?
 
     private let weekdayShort = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -104,6 +105,9 @@ struct AgendaView: View {
         }
         .navigationDestination(isPresented: $showVenueOrders) {
             CampusVenueView(venueStore: store.venue, initialTab: 1)
+        }
+        .sheet(item: $entryQRTarget) { payload in
+            VenueEntryQRSheet(payload: payload, venueAPI: store.venue.api)
         }
         .alert("确认删除日程？", isPresented: Binding(
             get: { deletingEvent != nil },
@@ -390,7 +394,8 @@ struct AgendaView: View {
                     onSelectCourse: { course in selectedCourse = course },
                     onEditCustom: { ev in editingEvent = ev },
                     onDeleteCustom: { ev in deletingEvent = ev },
-                    onSelectVenue: { showVenueOrders = true }
+                    onSelectVenue: { showVenueOrders = true },
+                    onShowVenueQR: { slot in entryQRTarget = VenueEntryQRPayload(slot: slot) }
                 )
             }
             .id(theme.schedulePalette)
@@ -551,6 +556,7 @@ private struct AgendaItemCard: View {
     let onEditCustom: (CustomScheduleEvent) -> Void
     let onDeleteCustom: (CustomScheduleEvent) -> Void
     let onSelectVenue: () -> Void
+    var onShowVenueQR: (VenueBookedSlot) -> Void = { _ in }
 
     var body: some View {
         HStack(spacing: 13) {
@@ -613,10 +619,26 @@ private struct AgendaItemCard: View {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.campusMuted.opacity(0.65))
-            } else if case .venue = item.kind {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.campusMuted.opacity(0.65))
+            } else if case .venue(let slot) = item.kind {
+                HStack(spacing: 8) {
+                    if slot.canShowEntryQR {
+                        Button {
+                            onShowVenueQR(slot)
+                        } label: {
+                            Label("入场码", systemImage: "qrcode")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.campusTeal, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("出示\(slot.venueName)入场二维码")
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.campusMuted.opacity(0.65))
+                }
             }
         }
         .padding(15)

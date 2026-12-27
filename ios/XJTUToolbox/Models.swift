@@ -909,6 +909,9 @@ final class CampusStore: ObservableObject {
         liveActivity.onAgendaDidExpire = { [weak self] in
             self?.syncAgendaLiveActivityIfEnabled()
         }
+        liveActivity.onAgendaActivationReady = { [weak self] in
+            self?.syncAgendaLiveActivityIfEnabled()
+        }
 
         startKeepAliveLoop()
         Task {
@@ -1006,6 +1009,7 @@ final class CampusStore: ObservableObject {
                 guard generation == authGeneration else { return }
             }
             lastKeepAliveAt = Date()
+            Task { await self.card.refreshIfStale(minInterval: 8 * 60, silent: true) }
         }
         await lms.keepAliveIfConnected()
     }
@@ -1026,6 +1030,9 @@ final class CampusStore: ObservableObject {
             if isAuthenticated {
                 Task {
                     await self.syncTodayAttendanceAndAlerts(force: false)
+                }
+                Task {
+                    await self.card.refreshIfStale(minInterval: 90, silent: true)
                 }
             }
             Task {
@@ -1098,6 +1105,7 @@ final class CampusStore: ObservableObject {
             Task { await self.inbox.load(force: false) }
             Task { await self.syncTodayAttendanceAndAlerts(force: false) }
             Task { await self.venue.refreshOrdersSilently() }
+            Task { await self.card.refreshIfStale(minInterval: 120, silent: true) }
         case .loginRequired:
             isAuthenticated = false
             refreshSavedAccountSummary()
@@ -1126,6 +1134,7 @@ final class CampusStore: ObservableObject {
             Task { await self.inbox.load(force: false) }
             Task { await self.syncTodayAttendanceAndAlerts(force: false) }
             Task { await self.venue.refreshOrdersSilently() }
+            Task { await self.card.refreshIfStale(minInterval: 0, silent: true) }
         }
     }
 
@@ -1217,6 +1226,8 @@ final class CampusStore: ObservableObject {
         isCardPortalConnected = true
         statusMessage = nil
         await refresh(force: true, rerunIfInFlight: true)
+        guard generation == authGeneration else { return }
+        Task { await self.card.refresh(silent: false) }
     }
 
     /// Safety net when the user closes or swipes down the login sheet after authenticating in WebKit:
@@ -1384,6 +1395,7 @@ final class CampusStore: ObservableObject {
         syncAgendaLiveActivityIfEnabled()
         Task { await self.syncTodayAttendanceAndAlerts(force: false) }
         Task { await self.venue.refreshOrdersSilently() }
+        Task { await self.card.refreshIfStale(minInterval: 60, silent: true) }
 
         if !failures.isEmpty {
             statusMessage = failures.joined(separator: "；")
@@ -1502,7 +1514,7 @@ final class CampusStore: ObservableObject {
             return
         }
         let after = remaining.count > 1 ? remaining[1] : nil
-        Task { await self.liveActivity.startOrUpdateAgenda(item: next, nextItem: after, now: now) }
+        Task { await self.liveActivity.startOrUpdateAgenda(item: next, nextItem: after, now: now, isAuto: true) }
     }
 
     func todayCourses(at now: Date = .now) -> [Course] {

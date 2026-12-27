@@ -21,17 +21,36 @@ final class CampusLiveActivityStore: ObservableObject {
         didSet { UserDefaults.standard.set(autoSyncLibrary, forKey: Self.autoLibraryKey) }
     }
 
+    static let agendaLeadWindowSeconds: TimeInterval = 30 * 60
+
+    private static let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = ExamCountdown.campusCalendar
+        f.timeZone = ExamCountdown.campusCalendar.timeZone
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
     @Published private(set) var areActivitiesEnabled: Bool = false
     @Published private(set) var activeAgendaTitle: String?
     @Published private(set) var activeAgendaLocation: String?
     @Published private(set) var activeAgendaKind: String?
+    @Published private(set) var scheduledAgendaTitle: String?
+    @Published private(set) var scheduledAgendaStartDate: Date?
     @Published private(set) var activeFocusTitle: String?
     @Published private(set) var activeLibrarySeat: String?
     @Published private(set) var activeLibraryStatus: String?
     @Published var statusMessage: String?
 
+    var scheduledAgendaActivationDate: Date? {
+        scheduledAgendaStartDate?.addingTimeInterval(-Self.agendaLeadWindowSeconds)
+    }
+
     var onAgendaDidExpire: (() -> Void)?
+    var onAgendaActivationReady: (() -> Void)?
     private var agendaAutoEndTask: Task<Void, Never>?
+    private var agendaActivationTask: Task<Void, Never>?
     private var focusAutoEndTask: Task<Void, Never>?
     private var isPruningExpired = false
 
@@ -163,25 +182,126 @@ final class CampusLiveActivityStore: ObservableObject {
 
     // MARK: - Agenda (Courses / Exams / Custom Events)
 
-    func startOrUpdateAgenda(item: AgendaItem, nextItem: AgendaItem?, now: Date = .now) async {
-        refreshState()
-        guard areActivitiesEnabled else {
-            statusMessage = "请先在「系统设置 → 仙小帮 → 实时活动」中开启权限。"
-            return
-        }
-        guard !item.isAllDay else {
-            statusMessage = "全天日程不含起止时刻，暂不支持倒计时上岛。"
-            return
-        }
+    static func agendaWindowDates(for item: AgendaItem, now: Date = .now) -> (start: Date, end: Date)? {
+        guard !item.isAllDay else { return nil }
         let cal = ExamCountdown.campusCalendar
         let dayStart = cal.startOfDay(for: now)
         let sHour = max(0, min(23, item.sortMinute / 60))
         let sMin = max(0, min(59, item.sortMinute % 60))
         guard let startDate = cal.date(bySettingHour: sHour, minute: sMin, second: 0, of: dayStart),
               let rawEnd = cal.date(byAdding: .minute, value: max(item.sortMinute + 1, min(24 * 60, item.endMinute)), to: dayStart) else {
+            return nil
+        }
+        return (startDate, max(startDate.addingTimeInterval(60), rawEnd))
+    }
+
+    static func isWithinAgendaLeadWindow(startDate: Date, endDate: Date, now: Date = .now) -> Bool {
+        now < endDate && startDate.timeIntervalSince(now) <= agendaLeadWindowSeconds
+    }
+
+    static func activationTimeText(for startDate: Date) -> String {
+        clockFormatter.string(from: startDate.addingTimeInterval(-agendaLeadWindowSeconds))
+    }
+
+    static func waitMessage(for title: String, startDate: Date, now: Date = .now) -> String {
+        let totalMin = max(1, Int(ceil(startDate.timeIntervalSince(now) / 60.0)))
+        let hours = totalMin / 60
+        let mins = totalMin % 60
+        let remainText: String
+        if hours > 0 && mins > 0 {
+            remainText = "\(hours) 小时 \(mins) 分钟"
+        } else if hours > 0 {
+            remainText = "\(hours) 小时"
+        } else {
+            remainText = "\(mins) 分钟"
+        }
+        let activateTime = activationTimeText(for: startDate)
+        return "「\(title)」距开始还有 \(remainText)，已预约在 \(activateTime)（开场前 30 分钟）自动上岛。"
+    }
+
+    func cancelScheduledAgendaActivation() {
+        agendaActivationTask?.cancel()
+        agendaActivationTask = nil
+        scheduledAgendaTitle = nil
+        scheduledAgendaStartDate = nil
+    }
+
+    private func scheduleAgendaActivation(
+        title: String,
+        startDate: Date,
+        fireAction: @escaping @MainActor () async -> Void
+    ) {
+        agendaActivationTask?.cancel()
+        scheduledAgendaTitle = title
+        scheduledAgendaStartDate = startDate
+        let activateAt = startDate.addingTimeInterval(-Self.agendaLeadWindowSeconds)
+        agendaActivationTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                let remaining = activateAt.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                let chunk = min(remaining, 3600.0)
+                try? await Task.sleep(nanoseconds: UInt64(chunk * 1_000_000_000))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.agendaActivationTask = nil
+            self.scheduledAgendaTitle = nil
+            self.scheduledAgendaStartDate = nil
+            await fireAction()
+        }
+    }
+
+    private func endAgendaActivitiesOnly() async {
+        agendaAutoEndTask?.cancel()
+        agendaAutoEndTask = nil
+        for activity in Activity<CampusAgendaActivityAttributes>.activities {
+            var finalState = activity.content.state
+            finalState.phase = "finished"
+            await activity.end(ActivityContent(state: finalState, staleDate: nil), dismissalPolicy: .immediate)
+        }
+    }
+
+    func startOrUpdateAgenda(item: AgendaItem, nextItem: AgendaItem?, now: Date = .now, isAuto: Bool = false) async {
+        refreshState()
+        guard areActivitiesEnabled else {
+            if !isAuto {
+                statusMessage = "请先在「系统设置 → 仙小帮 → 实时活动」中开启权限。"
+            }
             return
         }
-        let endDate = max(startDate.addingTimeInterval(60), rawEnd)
+        guard !item.isAllDay else {
+            if !isAuto {
+                statusMessage = "全天日程不含起止时刻，暂不支持倒计时上岛。"
+            }
+            return
+        }
+        guard let window = Self.agendaWindowDates(for: item, now: now), now < window.end else {
+            if isAuto {
+                await endAgendaActivitiesOnly()
+                refreshState()
+            }
+            return
+        }
+        let startDate = window.start
+        let endDate = window.end
+
+        if !Self.isWithinAgendaLeadWindow(startDate: startDate, endDate: endDate, now: now) {
+            if isAuto {
+                await endAgendaActivitiesOnly()
+                scheduleAgendaActivation(title: item.title, startDate: startDate) { [weak self] in
+                    self?.onAgendaActivationReady?()
+                }
+            } else {
+                statusMessage = Self.waitMessage(for: item.title, startDate: startDate, now: now)
+                scheduleAgendaActivation(title: item.title, startDate: startDate) { [weak self] in
+                    guard let self else { return }
+                    await self.startOrUpdateAgenda(item: item, nextItem: nextItem, now: Date(), isAuto: false)
+                }
+            }
+            refreshState()
+            return
+        }
+
+        cancelScheduledAgendaActivation()
         let phase = Self.phaseLabel(now: now, start: startDate, end: endDate)
         let (kind, accentKey) = Self.agendaKindAndAccent(for: item)
 
@@ -235,6 +355,18 @@ final class CampusLiveActivityStore: ObservableObject {
                   endDate > now else {
                 continue
             }
+            let safeEnd = max(startDate.addingTimeInterval(60), endDate)
+            if !Self.isWithinAgendaLeadWindow(startDate: startDate, endDate: safeEnd, now: now) {
+                statusMessage = Self.waitMessage(for: course.name, startDate: startDate, now: now)
+                scheduleAgendaActivation(title: course.name, startDate: startDate) { [weak self] in
+                    guard let self else { return }
+                    await self.startOrUpdateCourse(course, termMonday: termMonday, totalWeeks: totalWeeks, now: Date())
+                }
+                refreshState()
+                return
+            }
+
+            cancelScheduledAgendaActivation()
             let detail = [
                 "第 \(course.start)-\(course.end) 节",
                 course.teacher.isEmpty ? nil : course.teacher
@@ -248,13 +380,13 @@ final class CampusLiveActivityStore: ObservableObject {
                 accentKey: "blue"
             )
             let state = CampusAgendaActivityAttributes.ContentState(
-                phase: Self.phaseLabel(now: now, start: startDate, end: endDate),
+                phase: Self.phaseLabel(now: now, start: startDate, end: safeEnd),
                 startDate: startDate,
-                endDate: max(startDate.addingTimeInterval(60), endDate),
+                endDate: safeEnd,
                 nextTitle: nil,
                 nextLocation: nil
             )
-            await applyAgenda(attrs: attrs, state: state, staleDate: endDate)
+            await applyAgenda(attrs: attrs, state: state, staleDate: safeEnd)
             statusMessage = "已将「\(course.name)」固定到灵动岛与锁屏。"
             return
         }
@@ -295,13 +427,8 @@ final class CampusLiveActivityStore: ObservableObject {
     }
 
     func endAgendaActivities() async {
-        agendaAutoEndTask?.cancel()
-        agendaAutoEndTask = nil
-        for activity in Activity<CampusAgendaActivityAttributes>.activities {
-            var finalState = activity.content.state
-            finalState.phase = "finished"
-            await activity.end(ActivityContent(state: finalState, staleDate: nil), dismissalPolicy: .immediate)
-        }
+        cancelScheduledAgendaActivation()
+        await endAgendaActivitiesOnly()
         refreshState()
     }
 
@@ -465,6 +592,10 @@ private struct CampusDynamicIslandContent: View {
         let remainingToday = store.remainingAgendaItemsToday(now: .now).filter { !$0.isAllDay }
         let nextItem = remainingToday.first
         let afterItem = remainingToday.count > 1 ? remainingToday[1] : nil
+        let nextWithinLeadWindow: Bool = {
+            guard let nextItem, let win = CampusLiveActivityStore.agendaWindowDates(for: nextItem) else { return false }
+            return CampusLiveActivityStore.isWithinAgendaLeadWindow(startDate: win.start, endDate: win.end)
+        }()
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -491,26 +622,44 @@ private struct CampusDynamicIslandContent: View {
                         Text("当前在岛：\(title)" + (live.activeAgendaLocation.map { $0.isEmpty ? "" : " · \($0)" } ?? ""))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Color.campusBlue)
+                    } else if let schedTitle = live.scheduledAgendaTitle,
+                              let schedStart = live.scheduledAgendaStartDate {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text("已预约上岛：\(schedTitle) · 将于 \(CampusLiveActivityStore.activationTimeText(for: schedStart))（开场前 30 分钟）自动上岛")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.campusOrange)
+                            Spacer(minLength: 4)
+                            Button("取消预约") {
+                                live.cancelScheduledAgendaActivation()
+                            }
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Color.campusOrange)
+                            .buttonStyle(.plain)
+                        }
                     } else if let nextItem {
                         Text("今日下一项：\(nextItem.timeRangeText) · \(nextItem.title)")
                             .font(.caption)
                             .foregroundStyle(Color.campusMuted)
                     } else {
-                        Text("今日暂无可上岛的定时日程，可在课程详情中手动固定任意课程。")
+                        Text("今日暂无可上岛的定时日程，可在课程详情中手动预约任意课程。")
                             .font(.caption)
                             .foregroundStyle(Color.campusMuted)
                     }
 
-                    Toggle("刷新与回到前台时自动同步今日日程", isOn: $live.autoSyncAgenda)
+                    Toggle("开始前 30 分钟内自动同步今日日程上岛", isOn: $live.autoSyncAgenda)
                         .font(.subheadline)
                         .tint(Color.campusBlue)
 
                     HStack(spacing: 10) {
                         Button {
                             guard let nextItem else { return }
-                            Task { await live.startOrUpdateAgenda(item: nextItem, nextItem: afterItem) }
+                            Task { await live.startOrUpdateAgenda(item: nextItem, nextItem: afterItem, isAuto: false) }
                         } label: {
-                            Text(live.activeAgendaTitle == nil ? "将下一项日程上岛" : "更新日程")
+                            let btnLabel: String = {
+                                if live.activeAgendaTitle != nil { return "更新日程" }
+                                return nextWithinLeadWindow ? "将下一项日程上岛" : "预约开场前 30 分钟上岛"
+                            }()
+                            Text(btnLabel)
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
@@ -651,7 +800,7 @@ private struct CampusDynamicIslandContent: View {
                     .buttonStyle(.plain)
                 }
 
-                Text("日程结束时会自动撤除：前台到点立即结束（开启自动同步时自动衔接下一项）；若应用在后台，系统到达结束时刻会自动将灵动岛切换为「已结束」，下次打开应用或后台刷新时立即清除。由于 iOS 限制，无推送服务器时系统无法在完全休眠状态下强制移除实时活动卡片。")
+                Text("日程仅在开始前 30 分钟内或进行中上岛；更早操作会预约在开场前 30 分钟自动激活。前台到点立即结束（开启自动同步时自动衔接下一项）；若应用在后台，系统到达结束时刻会自动将灵动岛切换为「已结束」，下次打开应用或后台刷新时立即清除。由于 iOS 限制，无推送服务器时系统无法在完全休眠状态下强制移除实时活动卡片。")
                     .font(.caption2)
                     .foregroundStyle(Color.campusMuted)
                     .frame(maxWidth: .infinity, alignment: .center)

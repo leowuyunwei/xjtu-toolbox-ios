@@ -1,5 +1,7 @@
+import CoreImage.CIFilterBuiltins
 import Foundation
 import SwiftUI
+import UIKit
 import WebKit
 
 private extension String {
@@ -150,6 +152,9 @@ struct VenueOrderInfo: Identifiable, Codable, Equatable {
 
     var canPay: Bool { status == 0 }
     var canCancel: Bool { status == 0 || status == 1 }
+    var canShowEntryQR: Bool {
+        !orderId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && status != 0 && status != 2
+    }
 
     func hasStarted(now: Date = Date()) -> Bool {
         let cal = ExamCountdown.campusCalendar
@@ -194,6 +199,9 @@ struct VenueBookedSlot: Identifiable, Equatable {
     let price: Double
 
     var isPendingPayment: Bool { status == 0 }
+    var canShowEntryQR: Bool {
+        !orderId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isPendingPayment
+    }
 
     var timeRangeText: String {
         let sh = max(0, min(23, startMinute / 60))
@@ -1225,6 +1233,17 @@ final class CampusVenueStore: ObservableObject {
         autoSyncToAgenda ? VenueBookedSlot.extractActiveSlots(from: orders) : []
     }
 
+    var todayUpcomingEntrySlot: VenueBookedSlot? {
+        let now = Date()
+        let cal = ExamCountdown.campusCalendar
+        let todayKey = XjtuBellTime.campusTodayString(offsetDays: 0, now: now)
+        let nowMin = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        return VenueBookedSlot.extractActiveSlots(from: orders)
+            .filter { $0.canShowEntryQR && $0.dateString == todayKey && nowMin < $0.endMinute }
+            .sorted { $0.startMinute < $1.startMinute }
+            .first
+    }
+
     init() {
         let saved = UserDefaults.standard.array(forKey: "xjtu.venue.favorites.v1") as? [Int] ?? []
         self.favoriteVenueIDs = Set(saved)
@@ -1478,6 +1497,249 @@ final class CampusVenueStore: ObservableObject {
     }
 }
 
+// MARK: - Venue Entry QR Code Sheet
+
+struct VenueEntryQRPayload: Identifiable, Equatable {
+    var id: String { orderId }
+    let orderId: String
+    let venueName: String
+    let dateText: String
+    let timeRangeText: String
+    let areaName: String
+    let statusText: String
+    let extraSlots: [String]
+
+    init(order: VenueOrderInfo) {
+        self.orderId = order.orderId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.venueName = order.venueName
+        let first = order.details.first
+        self.dateText = first?.date ?? ""
+        self.timeRangeText = first?.timeSlot ?? ""
+        self.areaName = first?.areaName ?? ""
+        self.statusText = order.statusText
+        self.extraSlots = order.details.map { detail in
+            [detail.date, detail.timeSlot, detail.areaName]
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+        }.filter { !$0.isEmpty }
+    }
+
+    init(slot: VenueBookedSlot) {
+        self.orderId = slot.orderId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.venueName = slot.venueName
+        self.dateText = slot.dateString
+        self.timeRangeText = slot.timeRangeText
+        self.areaName = slot.areaName
+        self.statusText = slot.isPendingPayment ? "待支付" : "预订成功"
+        self.extraSlots = []
+    }
+}
+
+struct VenueEntryQRSheet: View {
+    let payload: VenueEntryQRPayload
+    let venueAPI: CampusVenueAPI
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var qrImage: UIImage?
+    @State private var copied = false
+    @State private var previousBrightness: CGFloat?
+    @State private var webFallbackTarget: VenueIdentifiableURL?
+    @State private var copyResetTask: Task<Void, Never>?
+
+    private static let sharedCIContext = CIContext()
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    VStack(spacing: 14) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "qrcode")
+                                .foregroundStyle(Color.campusTeal)
+                            Text("入场核验码")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.campusInk)
+                            Spacer()
+                            if !payload.statusText.isEmpty {
+                                Text(payload.statusText)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.campusGreen)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.campusGreen.opacity(0.12), in: Capsule())
+                            }
+                        }
+
+                        Button {
+                            UIPasteboard.general.string = payload.orderId
+                            copied = true
+                            copyResetTask?.cancel()
+                            copyResetTask = Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                if !Task.isCancelled { copied = false }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(payload.orderId)
+                                    .font(.title3.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(Color.campusInk)
+                                Image(systemName: copied ? "checkmark.circle.fill" : "doc.on.doc")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(copied ? Color.campusGreen : Color.campusMuted)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("复制订单号")
+
+                        if copied {
+                            Text("已复制订单号")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.campusGreen)
+                        }
+
+                        if let qrImage {
+                            Image(uiImage: qrImage)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 224, height: 224)
+                                .padding(16)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .stroke(Color.black.opacity(0.06), lineWidth: 1)
+                                )
+                        } else {
+                            ProgressView("正在生成入场码…")
+                                .frame(width: 224, height: 224)
+                        }
+
+                        VStack(spacing: 6) {
+                            Text(payload.venueName)
+                                .font(.headline.weight(.bold))
+                                .foregroundStyle(Color.campusTeal)
+                                .multilineTextAlignment(.center)
+
+                            if !payload.dateText.isEmpty {
+                                Text(payload.dateText)
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(Color.campusBlue)
+                            }
+
+                            let detailLine = [payload.timeRangeText, payload.areaName]
+                                .filter { !$0.isEmpty }
+                                .joined(separator: " · ")
+                            if !detailLine.isEmpty {
+                                Label(detailLine, systemImage: "clock")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.campusInk)
+                            }
+                        }
+
+                        if payload.extraSlots.count > 1 {
+                            Divider()
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("全部时段明细")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.campusMuted)
+                                ForEach(Array(payload.extraSlots.enumerated()), id: \.offset) { _, line in
+                                    Text("• \(line)")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.campusInk.opacity(0.85))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        Text("静态核验二维码（纠错级别 H），入场时向管理员出示即可")
+                            .font(.caption2)
+                            .foregroundStyle(Color.campusMuted)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(22)
+                    .campusCard()
+
+                    Button {
+                        Task {
+                            await venueAPI.syncCookiesToWebKit()
+                            webFallbackTarget = VenueIdentifiableURL(
+                                title: "体育场馆官网",
+                                url: venueAPI.portalWebURL
+                            )
+                        }
+                    } label: {
+                        Label("在场馆官网查看原订单", systemImage: "safari")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.campusBlue)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.campusBlue.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(20)
+            }
+            .background(Color.campusCanvas.ignoresSafeArea())
+            .navigationTitle("场馆入场码")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .sheet(item: $webFallbackTarget) { item in
+                SharedSessionWebSheet(url: item.url, title: item.title)
+            }
+            .onAppear {
+                if qrImage == nil {
+                    qrImage = Self.renderQRCode(text: payload.orderId)
+                }
+                if previousBrightness == nil {
+                    previousBrightness = UIScreen.main.brightness
+                }
+                if UIScreen.main.brightness < 0.85 {
+                    UIScreen.main.brightness = 0.85
+                }
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                switch newPhase {
+                case .active:
+                    let base = previousBrightness ?? UIScreen.main.brightness
+                    if UIScreen.main.brightness < max(base, 0.85) {
+                        UIScreen.main.brightness = max(base, 0.85)
+                    }
+                case .inactive, .background:
+                    if let prev = previousBrightness {
+                        UIScreen.main.brightness = prev
+                    }
+                @unknown default:
+                    break
+                }
+            }
+            .onDisappear {
+                copyResetTask?.cancel()
+                if let prev = previousBrightness {
+                    UIScreen.main.brightness = prev
+                    previousBrightness = nil
+                }
+            }
+        }
+    }
+
+    private static func renderQRCode(text: String) -> UIImage? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(trimmed.utf8)
+        filter.correctionLevel = "H"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        guard let cg = sharedCIContext.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
 // MARK: - Views
 
 private struct VenueIdentifiableURL: Identifiable {
@@ -1491,6 +1753,7 @@ struct CampusVenueView: View {
     @State private var activeTab: Int
     @State private var selectedVenue: SportsVenue?
     @State private var webSheetTarget: VenueIdentifiableURL?
+    @State private var entryQRTarget: VenueEntryQRPayload?
     @State private var cancelTargetOrder: VenueOrderInfo?
 
     init(venueStore: CampusVenueStore, initialTab: Int = 0) {
@@ -1580,6 +1843,9 @@ struct CampusVenueView: View {
         }) { item in
             SharedSessionWebSheet(url: item.url, title: item.title)
         }
+        .sheet(item: $entryQRTarget) { payload in
+            VenueEntryQRSheet(payload: payload, venueAPI: venueStore.api)
+        }
         .alert("确认取消该订单？", isPresented: Binding(
             get: { cancelTargetOrder != nil },
             set: { if !$0 { cancelTargetOrder = nil } }
@@ -1632,6 +1898,39 @@ struct CampusVenueView: View {
 
     @ViewBuilder
     private var venuesSection: some View {
+        if let todaySlot = venueStore.todayUpcomingEntrySlot {
+            HStack(spacing: 12) {
+                Image(systemName: "qrcode")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 42, height: 42)
+                    .background(Color.campusTeal, in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("今日预约入场码")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(Color.campusInk)
+                    Text([todaySlot.venueName, todaySlot.timeRangeText, todaySlot.areaName].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(Color.campusMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    entryQRTarget = VenueEntryQRPayload(slot: todaySlot)
+                } label: {
+                    Text("出示二维码")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.campusTeal, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(14)
+            .campusCard()
+        }
+
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Color.campusMuted)
@@ -1737,6 +2036,9 @@ struct CampusVenueView: View {
                     VenueOrderRowCard(
                         order: order,
                         isCanceling: venueStore.cancelingOrderId == order.orderId,
+                        onShowQR: {
+                            entryQRTarget = VenueEntryQRPayload(order: order)
+                        },
                         onPay: {
                             Task {
                                 await venueStore.api.syncCookiesToWebKit()
@@ -1831,6 +2133,7 @@ private struct VenueListRowCard: View {
 private struct VenueOrderRowCard: View {
     let order: VenueOrderInfo
     let isCanceling: Bool
+    let onShowQR: () -> Void
     let onPay: () -> Void
     let onCancel: () -> Void
 
@@ -1886,6 +2189,18 @@ private struct VenueOrderRowCard: View {
                         .foregroundStyle(Color.campusMuted)
                 }
                 Spacer()
+
+                if order.canShowEntryQR {
+                    Button(action: onShowQR) {
+                        Label("入场码", systemImage: "qrcode")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Color.campusTeal, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 if order.canPay {
                     Button(action: onPay) {

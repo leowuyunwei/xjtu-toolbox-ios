@@ -584,10 +584,10 @@ struct CourseDetailSheet: View {
                                 Text("固定本课程到灵动岛")
                                     .font(.subheadline.weight(.bold))
                                     .foregroundStyle(Color.campusInk)
-                                Text(store.liveActivity.statusMessage ?? "将最近一次上课时间与教室同步到灵动岛与锁屏")
+                                Text(store.liveActivity.statusMessage ?? "开场前 30 分钟内立即上岛，更早则自动预约 30 分钟前上岛")
                                     .font(.caption)
                                     .foregroundStyle(Color.campusMuted)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
                             }
                             Spacer()
                             Image(systemName: "plus.circle.fill")

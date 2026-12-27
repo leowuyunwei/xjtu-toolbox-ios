@@ -472,6 +472,7 @@ struct CampusCardView: View {
 private struct CampusCardContentView: View {
     @ObservedObject var store: CampusStore
     @ObservedObject var card: CampusCardStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showBarcodeSheet = false
     @State private var selectedCategory: CampusCardCategory? = nil
     @State private var searchQuery: String = ""
@@ -711,17 +712,34 @@ private struct CampusCardContentView: View {
         .safeRefreshable {
             await card.refresh()
         }
-        .task {
+        .onAppear {
             if store.isAuthenticated {
-                await card.refresh()
+                Task { await card.refreshIfStale(minInterval: 20, silent: card.cardInfo != nil) }
             }
         }
-        .onChange(of: store.isAuthenticated) { _, authed in
-            if authed {
-                Task { await card.refresh() }
+        .task(id: store.isAuthenticated) {
+            guard store.isAuthenticated else { return }
+            await card.refreshIfStale(minInterval: 15, silent: card.cardInfo != nil)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 180 * 1_000_000_000)
+                if Task.isCancelled { break }
+                if scenePhase == .active {
+                    await card.refreshIfStale(minInterval: 150, silent: true)
+                }
             }
         }
-        .sheet(isPresented: $showBarcodeSheet) {
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active && store.isAuthenticated {
+                Task { await card.refreshIfStale(minInterval: 10, silent: card.cardInfo != nil) }
+            }
+        }
+        .sheet(isPresented: $showBarcodeSheet, onDismiss: {
+            guard store.isAuthenticated else { return }
+            Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await card.refresh(silent: true)
+            }
+        }) {
             PaymentBarcodeSheet(card: card)
         }
         .background(Color.campusCanvas.ignoresSafeArea())
@@ -783,6 +801,19 @@ private struct CampusCardContentView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(Color.white.opacity(0.20), in: Capsule())
+            }
+
+            if card.isLoading || card.isLoadingAllPages {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini).tint(.white)
+                    Text("正在自动同步…")
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.86))
+                }
+            } else if let updated = card.lastUpdatedAt {
+                Text("自动同步 · 更新于 \(updated.formatted(date: .omitted, time: .shortened))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.86))
             }
 
             HStack(spacing: 10) {
