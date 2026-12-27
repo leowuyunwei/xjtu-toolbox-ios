@@ -312,6 +312,7 @@ private struct ExamRowCard: View {
 struct EmptyClassroomView: View {
     @EnvironmentObject private var store: CampusStore
     @ObservedObject var roomStore: EmptyRoomStore
+    @ObservedObject private var favBuildings = CampusFavoriteBuildingsStore.shared
 
     var body: some View {
         ScrollView {
@@ -424,18 +425,39 @@ struct EmptyClassroomView: View {
                             .background(Color.campusTeal.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    ForEach(roomStore.buildingsForSelectedCampus, id: \.self) { b in
+                    Button {
+                        favBuildings.toggle(roomStore.selectedBuilding)
+                    } label: {
+                        let isFav = favBuildings.isFavorite(roomStore.selectedBuilding)
+                        Image(systemName: isFav ? "star.fill" : "star")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isFav ? Color.campusOrange : Color.campusMuted)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(isFav ? Color.campusOrange.opacity(0.14) : Color.campusCanvas, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(favBuildings.isFavorite(roomStore.selectedBuilding) ? "取消收藏\(roomStore.selectedBuilding)" : "收藏\(roomStore.selectedBuilding)")
+                    ForEach(favBuildings.sorted(roomStore.buildingsForSelectedCampus), id: \.self) { b in
                         let active = roomStore.selectedBuilding == b
+                        let starred = favBuildings.isFavorite(b)
                         Button {
                             roomStore.selectedBuilding = b
                             Task { await roomStore.loadCdnRooms(using: store.api, isAuthenticated: store.isAuthenticated, force: false) }
                         } label: {
-                            Text(b)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(active ? Color.campusBlue : Color.campusMuted)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(active ? Color.campusBlue.opacity(0.12) : Color.campusCanvas, in: Capsule())
+                            HStack(spacing: 4) {
+                                if starred {
+                                    Image(systemName: "star.fill")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(Color.campusOrange)
+                                }
+                                Text(b)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(active ? Color.campusBlue : Color.campusMuted)
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(active ? Color.campusBlue.opacity(0.12) : Color.campusCanvas, in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }

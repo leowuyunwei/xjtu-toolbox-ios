@@ -858,6 +858,7 @@ struct PaymentBarcodeSheet: View {
     @State private var barcodeText: String?
     @State private var barcodeImage: UIImage?
     @State private var lastRefreshedAt: Date?
+    @State private var nextRefreshAt: Date?
     @State private var vouchers: [CampusPaymentVoucher] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
@@ -909,9 +910,16 @@ struct PaymentBarcodeSheet: View {
                             .buttonStyle(.plain)
 
                             if let lastRefreshedAt {
-                                Text("更新于 \(lastRefreshedAt.formatted(date: .omitted, time: .standard)) · 每 55 秒自动刷新")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(Color.campusMuted)
+                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                    let remainText: String = {
+                                        guard let next = nextRefreshAt else { return "每 55 秒自动刷新" }
+                                        let remain = max(0, Int(ceil(next.timeIntervalSince(context.date))))
+                                        return "\(remain) 秒后自动刷新"
+                                    }()
+                                    Text("更新于 \(lastRefreshedAt.formatted(date: .omitted, time: .standard)) · \(remainText)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(Color.campusMuted)
+                                }
                             }
                         }
 
@@ -920,7 +928,7 @@ struct PaymentBarcodeSheet: View {
                         }
 
                         Button {
-                            Task { await loadCode(refreshVouchers: true) }
+                            Task { await loadCode(refreshVouchers: true, resetTimer: true) }
                         } label: {
                             Label(isLoading ? "正在刷新…" : "立即刷新付款码", systemImage: "arrow.clockwise")
                                 .font(.caption.weight(.semibold))
@@ -1016,23 +1024,27 @@ struct PaymentBarcodeSheet: View {
                 }
             }
             .task {
-                await loadCode(refreshVouchers: true)
+                await loadCode(refreshVouchers: true, resetTimer: true)
             }
         }
     }
 
     private func startAutoRefresh() {
         refreshLoopTask?.cancel()
+        nextRefreshAt = Date().addingTimeInterval(55)
         refreshLoopTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 55 * 1_000_000_000)
                 if Task.isCancelled { break }
-                await loadCode(refreshVouchers: false)
+                await loadCode(refreshVouchers: false, resetTimer: false)
+                if !Task.isCancelled {
+                    nextRefreshAt = Date().addingTimeInterval(55)
+                }
             }
         }
     }
 
-    private func loadCode(refreshVouchers: Bool) async {
+    private func loadCode(refreshVouchers: Bool, resetTimer: Bool = false) async {
         loadGeneration += 1
         let gen = loadGeneration
         isLoading = true
@@ -1044,6 +1056,9 @@ struct PaymentBarcodeSheet: View {
             barcodeText = code
             barcodeImage = Self.renderCode128(text: code)
             lastRefreshedAt = Date()
+            if resetTimer {
+                startAutoRefresh()
+            }
             if refreshVouchers {
                 let fetched = try? await card.api.fetchVouchers()
                 guard gen == loadGeneration, !Task.isCancelled else { return }

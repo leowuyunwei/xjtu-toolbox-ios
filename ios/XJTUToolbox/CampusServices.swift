@@ -203,6 +203,39 @@ struct EmptyRoomCodeOption: Identifiable, Equatable {
 }
 
 @MainActor
+final class CampusFavoriteBuildingsStore: ObservableObject {
+    static let shared = CampusFavoriteBuildingsStore()
+    private static let storageKey = "campus.emptyRoom.favoriteBuildings.v1"
+
+    @Published private(set) var favorites: Set<String>
+
+    private init() {
+        let saved = UserDefaults.standard.array(forKey: Self.storageKey) as? [String] ?? []
+        self.favorites = Set(saved)
+    }
+
+    func isFavorite(_ building: String) -> Bool {
+        favorites.contains(building)
+    }
+
+    func toggle(_ building: String) {
+        guard !building.isEmpty, building != "全部" else { return }
+        if favorites.contains(building) {
+            favorites.remove(building)
+        } else {
+            favorites.insert(building)
+        }
+        UserDefaults.standard.set(Array(favorites).sorted(), forKey: Self.storageKey)
+    }
+
+    func sorted(_ buildings: [String]) -> [String] {
+        let fav = buildings.filter { favorites.contains($0) }
+        let rest = buildings.filter { !favorites.contains($0) }
+        return fav + rest
+    }
+}
+
+@MainActor
 final class EmptyRoomStore: ObservableObject {
     @Published var mode: EmptyRoomSourceMode = .live
     @Published var selectedCampus: String = "兴庆校区"

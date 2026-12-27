@@ -41,6 +41,14 @@ struct CampusDownloadItem: Identifiable, Equatable {
     let sizeBytes: Int64
     let modifiedAt: Date
 
+    var displayName: String {
+        if category == .calendar && url.pathExtension.lowercased() == "img" {
+            let base = url.deletingPathExtension().lastPathComponent
+            return "教务处校历原图 · \(String(base.prefix(6)))"
+        }
+        return name
+    }
+
     var formattedSize: String {
         ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
     }
@@ -73,7 +81,9 @@ final class CampusDownloadsStore: ObservableObject {
                 return false
             }
             if kw.isEmpty { return true }
-            return item.name.lowercased().contains(kw) || item.category.rawValue.contains(kw)
+            return item.name.lowercased().contains(kw)
+                || item.displayName.lowercased().contains(kw)
+                || item.category.rawValue.contains(kw)
         }
     }
 
@@ -109,6 +119,7 @@ final class CampusDownloadsStore: ObservableObject {
 
     func delete(_ item: CampusDownloadItem) {
         try? FileManager.default.removeItem(at: item.url)
+        Self.removePreviewCache(for: item)
         items.removeAll { $0.id == item.id }
     }
 
@@ -116,8 +127,22 @@ final class CampusDownloadsStore: ObservableObject {
         let targets = category == .all ? items : items.filter { $0.category == category }
         for item in targets {
             try? FileManager.default.removeItem(at: item.url)
+            Self.removePreviewCache(for: item)
         }
         scan()
+    }
+
+    private static func removePreviewCache(for item: CampusDownloadItem) {
+        guard item.url.pathExtension.lowercased() == "img" else { return }
+        let fm = FileManager.default
+        let cacheDir = fm.temporaryDirectory.appendingPathComponent("CampusPreviewCache", isDirectory: true)
+        let baseName = item.url.deletingPathExtension().lastPathComponent
+        for ext in ["png", "jpg", "webp"] {
+            let cached = cacheDir.appendingPathComponent("\(baseName).\(ext)")
+            if fm.fileExists(atPath: cached.path) {
+                try? fm.removeItem(at: cached)
+            }
+        }
     }
 
     static func previewableURL(for item: CampusDownloadItem) -> URL {
@@ -283,7 +308,7 @@ struct CampusDownloadsView: View {
                                         .frame(width: 40, height: 40)
                                         .background(item.category.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(item.name)
+                                        Text(item.displayName)
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(Color.campusInk)
                                             .lineLimit(1)
@@ -307,7 +332,7 @@ struct CampusDownloadsView: View {
                                     .background(Color.campusBlue.opacity(0.10), in: Circle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("分享\(item.name)")
+                            .accessibilityLabel("分享\(item.displayName)")
 
                             Button {
                                 deleteTarget = item
@@ -319,7 +344,7 @@ struct CampusDownloadsView: View {
                                     .background(Color.campusPink.opacity(0.10), in: Circle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("删除\(item.name)")
+                            .accessibilityLabel("删除\(item.displayName)")
                         }
                         .padding(13)
                         .campusCard()
@@ -355,7 +380,7 @@ struct CampusDownloadsView: View {
                 deleteTarget = nil
             }
         } message: {
-            Text(deleteTarget.map { "删除「\($0.name)」后需重新下载才能离线查看。" } ?? "")
+            Text(deleteTarget.map { "删除「\($0.displayName)」后需重新下载才能离线查看。" } ?? "")
         }
         .alert("确认清理文件？", isPresented: $showClearCategoryConfirm) {
             Button("取消", role: .cancel) {}

@@ -713,6 +713,9 @@ private struct CampusReminderSettingsContent: View {
                                     _ = await reminders.requestAuthorizationIfNeeded()
                                 }
                                 reminders.settings.attendanceCheckInEnabled = enabled
+                                if !enabled {
+                                    store.activeAttendanceBanner = nil
+                                }
                                 await store.syncTodayAttendanceAndAlerts(force: false)
                             }
                         }

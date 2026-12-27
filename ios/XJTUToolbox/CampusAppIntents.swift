@@ -12,21 +12,51 @@ extension Notification.Name {
 
 struct NextClassSummaryIntent: AppIntent {
     static var title: LocalizedStringResource = "查询下一节课"
-    static var description = IntentDescription("读取本机已同步的课表，播报今天正在进行或下一节即将开始的课程。")
+    static var description = IntentDescription("读取本机已同步的课表与体育场馆预约，播报今天正在进行或即将开始的安排。")
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let data = UserDefaults.standard.data(forKey: "campus.snapshot.v2"),
-              let snap = try? JSONDecoder().decode(CampusCachedSnapshot.self, from: data),
-              !snap.courses.isEmpty else {
-            return .result(dialog: "还没有同步到课表哦，请先打开仙小帮登录一次。")
-        }
-
         let now = Date()
         let cal = ExamCountdown.campusCalendar
         let today = cal.startOfDay(for: now)
+        let todayStr = XjtuBellTime.campusTodayString(offsetDays: 0, now: now)
         let weekday = (cal.component(.weekday, from: today) + 5) % 7 + 1
         let nowMin = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+
+        let venueSyncEnabled = UserDefaults.standard.object(forKey: "xjtu.venue.autoSyncAgenda.v1") == nil
+            || UserDefaults.standard.bool(forKey: "xjtu.venue.autoSyncAgenda.v1")
+        let nextVenue: VenueBookedSlot? = {
+            guard venueSyncEnabled,
+                  let vData = UserDefaults.standard.data(forKey: "xjtu.venue.cachedOrders.v1"),
+                  let orders = try? JSONDecoder().decode([VenueOrderInfo].self, from: vData) else {
+                return nil
+            }
+            return VenueBookedSlot.extractActiveSlots(from: orders)
+                .filter { $0.dateString == todayStr && nowMin < $0.endMinute }
+                .sorted { $0.startMinute < $1.startMinute }
+                .first
+        }()
+
+        func venueSpeech(_ v: VenueBookedSlot) -> String {
+            let place = [v.venueName, v.areaName].filter { !$0.isEmpty }.joined(separator: " ")
+            let pending = v.isPendingPayment ? "（待支付）" : ""
+            if nowMin >= v.startMinute {
+                return "你有一场正在进行的体育场馆预约：\(place)\(pending)（\(v.timeRangeText)）。"
+            }
+            return "下一项体育场馆预约是\(place)\(pending)，\(v.startMinute - nowMin)分钟后开始（\(v.timeRangeText)）。"
+        }
+
+        let snap: CampusCachedSnapshot? = {
+            guard let data = UserDefaults.standard.data(forKey: "campus.snapshot.v2") else { return nil }
+            return try? JSONDecoder().decode(CampusCachedSnapshot.self, from: data)
+        }()
+
+        guard let snap, !snap.courses.isEmpty else {
+            if let v = nextVenue {
+                return .result(dialog: "\(venueSpeech(v))")
+            }
+            return .result(dialog: "还没有同步到课表哦，请先打开仙小帮登录一次。")
+        }
 
         let week: Int? = {
             if let rawStart = snap.termStartDate, let startDate = ExamCountdown.parseDate(rawStart) {
@@ -42,6 +72,9 @@ struct NextClassSummaryIntent: AppIntent {
         }()
 
         guard let activeWeek = week, activeWeek > 0 else {
+            if let v = nextVenue {
+                return .result(dialog: "当前不在教学周内。\(venueSpeech(v))")
+            }
             return .result(dialog: "当前不在教学周内，好好享受假期吧。")
         }
 
@@ -57,17 +90,38 @@ struct NextClassSummaryIntent: AppIntent {
             }
             .sorted { $0.startMin < $1.startMin }
 
-        guard let next = todayCourses.first(where: { nowMin < $0.endMin }) else {
-            let emptyMsg = todayCourses.isEmpty ? "今天没有课程安排，好好休息吧。" : "今天的课程已经全部结束啦。"
-            return .result(dialog: "\(emptyMsg)")
+        let nextCourse = todayCourses.first(where: { nowMin < $0.endMin })
+
+        if let next = nextCourse {
+            let locText = next.course.room.isEmpty ? "" : "，教室在\(next.course.room)"
+            let courseMsg: String
+            if nowMin >= next.startMin {
+                courseMsg = "你正在上\(next.course.name)（\(next.rangeText)）\(locText)。"
+            } else {
+                let minsLeft = next.startMin - nowMin
+                courseMsg = "下一节课是\(next.course.name)，\(minsLeft)分钟后开始（\(next.rangeText)）\(locText)。"
+            }
+            if let v = nextVenue {
+                let courseOngoing = nowMin >= next.startMin
+                let venueOngoing = nowMin >= v.startMinute
+                if venueOngoing && !courseOngoing {
+                    return .result(dialog: "\(venueSpeech(v)) 之后课程\(next.course.name)在\(next.rangeText)。")
+                } else if !courseOngoing && v.startMinute < next.startMin {
+                    return .result(dialog: "\(venueSpeech(v)) 下一节课\(next.course.name)在\(next.rangeText)。")
+                } else {
+                    return .result(dialog: "\(courseMsg) 之后还有体育场馆预约：\(v.venueName)（\(v.timeRangeText)）。")
+                }
+            }
+            return .result(dialog: "\(courseMsg)")
         }
 
-        let locText = next.course.room.isEmpty ? "" : "，教室在\(next.course.room)"
-        if nowMin >= next.startMin {
-            return .result(dialog: "你正在上\(next.course.name)（\(next.rangeText)）\(locText)。")
+        if let v = nextVenue {
+            let tail = todayCourses.isEmpty ? "今天没有课程安排。" : "今天的课程已经全部结束啦。"
+            return .result(dialog: "\(tail)\(venueSpeech(v))")
         }
-        let minsLeft = next.startMin - nowMin
-        return .result(dialog: "下一节课是\(next.course.name)，\(minsLeft)分钟后开始（\(next.rangeText)）\(locText)。")
+
+        let emptyMsg = todayCourses.isEmpty ? "今天没有课程安排，好好休息吧。" : "今天的课程已经全部结束啦。"
+        return .result(dialog: "\(emptyMsg)")
     }
 }
 

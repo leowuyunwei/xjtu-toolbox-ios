@@ -719,6 +719,7 @@ final class CampusLiveRoomStore: ObservableObject {
 
 struct LiveRoomSectionView: View {
     @ObservedObject var liveStore: CampusLiveRoomStore
+    @ObservedObject private var favBuildings = CampusFavoriteBuildingsStore.shared
     @EnvironmentObject private var store: CampusStore
 
     var body: some View {
@@ -767,11 +768,26 @@ struct LiveRoomSectionView: View {
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 7) {
+                                if liveStore.selectedBuilding != "全部" {
+                                    let isFav = favBuildings.isFavorite(liveStore.selectedBuilding)
+                                    Button {
+                                        favBuildings.toggle(liveStore.selectedBuilding)
+                                    } label: {
+                                        Image(systemName: isFav ? "star.fill" : "star")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(isFav ? Color.campusOrange : Color.campusMuted)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 6)
+                                            .background(isFav ? Color.campusOrange.opacity(0.14) : Color.campusCanvas, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(isFav ? "取消收藏\(liveStore.selectedBuilding)" : "收藏\(liveStore.selectedBuilding)")
+                                }
                                 chip(title: "全部楼栋", active: liveStore.selectedBuilding == "全部") {
                                     liveStore.selectedBuilding = "全部"
                                 }
-                                ForEach(snap.buildings, id: \.self) { b in
-                                    chip(title: b, active: liveStore.selectedBuilding == b) {
+                                ForEach(favBuildings.sorted(snap.buildings), id: \.self) { b in
+                                    chip(title: b, active: liveStore.selectedBuilding == b, starred: favBuildings.isFavorite(b)) {
                                         liveStore.selectedBuilding = b
                                     }
                                 }
@@ -850,14 +866,21 @@ struct LiveRoomSectionView: View {
         .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func chip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    private func chip(title: String, active: Bool, starred: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(active ? .white : Color.campusInk)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(active ? Color.campusBlue : Color.campusCanvas, in: Capsule())
+            HStack(spacing: 4) {
+                if starred {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(active ? .white : Color.campusOrange)
+                }
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(active ? .white : Color.campusInk)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(active ? Color.campusBlue : Color.campusCanvas, in: Capsule())
         }
         .buttonStyle(.plain)
     }
